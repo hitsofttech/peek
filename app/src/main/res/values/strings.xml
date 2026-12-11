@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Peek</string>
+    <string name="app_name">Vista</string>
     <string name="peek_wordmark">Peek</string>
     <string name="home_statement">Paste.\nPeek.</string>
     <string name="paste_from_clipboard">Paste from clipboard</string>
@@ -50,3 +50,4 @@
         <item quantity="other">Saved %1$d items</item>
     </plurals>
 </resources>
+

@@ -9,7 +9,7 @@ android {
     namespace = "com.mustafashakir.peek"
     compileSdk = 36
     defaultConfig {
-        applicationId = "com.mustafashakir.peek"
+        applicationId = "com.hitsofttech.vista"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -95,3 +95,4 @@ dependencies {
   screenshotTestImplementation(libs.screenshot.validation.api)
   screenshotTestImplementation(libs.androidx.compose.ui.tooling)
 }
+

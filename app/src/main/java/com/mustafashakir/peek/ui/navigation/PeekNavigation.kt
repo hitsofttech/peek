@@ -22,7 +22,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.mustafashakir.peek.app.AppContainer
-import com.mustafashakir.peek.ui.home.HomeRoute
+import com.mustafashakir.peek.ui.home.SocialHome
 import com.mustafashakir.peek.ui.home.HomeViewModel
 import com.mustafashakir.peek.ui.player.PlayerRoute
 import com.mustafashakir.peek.ui.player.PlayerViewModel
@@ -33,11 +33,20 @@ import com.mustafashakir.peek.ui.viewer.ViewerViewModel
 @Composable
 fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>) {
     val backStack = rememberNavBackStack(HomeKey)
-    val homeViewModel: HomeViewModel = viewModel(
-        factory = HomeViewModel.Factory(container.observeRecentContent, container.homeUiMapper),
-    )
-    val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
-
+    val recentFlow = remember(container) { container.observeRecentContent() }
+    val recent by recentFlow.collectAsStateWithLifecycle(emptyList())
+    fun open(url: String) {
+        val uri = android.net.Uri.parse(url)
+        if (uri.scheme != "https" || uri.host !in setOf("www.instagram.com", "instagram.com")) return
+        val parts = uri.pathSegments
+        val first = parts.firstOrNull() ?: return
+        val valid = com.mustafashakir.peek.data.instagram.PublicFeed.handle
+        when {
+            first in setOf("p", "reel", "reels") && parts.size == 2 -> backStack.add(ViewerKey(url))
+            first == "stories" && parts.size in 2..3 && valid.matches(parts[1]) -> backStack.add(StoriesKey(parts[1].lowercase(), parts.getOrNull(2)))
+            parts.size == 1 && valid.matches(first) -> backStack.add(AccountKey(first.lowercase()))
+        }
+    }
     fun regularPop() {
         if (backStack.size > 1) backStack.removeLastOrNull()
     }
@@ -45,7 +54,7 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
     LaunchedEffect(viewIntentUrl.value) {
         val url = viewIntentUrl.value ?: return@LaunchedEffect
         viewIntentUrl.value = null
-        backStack.add(ViewerKey(url))
+        open(url)
     }
 
     NavDisplay(
@@ -68,12 +77,10 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         ),
         entryProvider = entryProvider {
             entry<HomeKey> {
-                HomeRoute(
-                    uiState = homeUiState,
-                    onOpenLink = { url -> backStack.add(ViewerKey(url)) },
-                    modifier = Modifier.safeDrawingPadding(),
-                )
+                SocialHome(recent, null, null, null, ::open, ::regularPop)
             }
+            entry<AccountKey> { key -> SocialHome(recent, key.name, null, null, ::open, ::regularPop) }
+            entry<StoriesKey> { key -> SocialHome(recent, key.name, key.name, key.item, ::open, ::regularPop) }
             entry<ViewerKey> { key ->
                 val viewerViewModel: ViewerViewModel = viewModel(
                     factory = ViewerViewModel.Factory(key.url, container.openLink, container.refreshLink, container.loadMoreComments, container.viewerUiMapper),
@@ -102,3 +109,6 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         },
     )
 }
+
+
+

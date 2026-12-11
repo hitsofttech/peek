@@ -42,5 +42,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun extractViewUrl(intent: Intent?): String? =
-        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.toString()
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> android.util.Patterns.WEB_URL.matcher(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()).let { if (it.find()) it.group() else null }
+            else -> null
+        }
 }
+

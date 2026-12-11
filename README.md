@@ -1,84 +1,9 @@
-<p align="center">
-  <img src="assets/peek-logo.webp" width="112" alt="Peek app icon" />
-</p>
+# Vista for Android
 
-<h1 align="center">Peek for Android</h1>
+Vista is a GPL-3.0 fork of [Peek](https://github.com/RtiM0/peek). It retains the Kotlin/Compose post viewer, media player, link resolver and recent-media cache. The Android application ID is `com.hitsofttech.vista`.
 
-<p align="center">
-  A calm, native space for the links people share.<br />
-  <strong>Kotlin</strong> · <strong>Jetpack Compose</strong> · <strong>Android</strong>
-</p>
+Home opens without an account. It interleaves public media from locally followed usernames and three starter accounts (NASA, National Geographic and Instagram), and includes previously resolved posts. Open Accounts, enter a username, and tap Follow on its profile. Following is stored on the device and never changes an Instagram account.
 
-Paste a link, then read, watch, and browse the content without the noise of the source app.
+Available Stories appear above the feed. Swipe horizontally in the story viewer and vertically in Reels. Public Instagram responses determine whether profile media, video streams and stories are available. Requests that require a session or encounter rate limits may leave a new installation with an empty feed. The app does not supply Instagram personalization or guarantee anonymous access.
 
-## Screens
-
-<p align="center">
-  <img src="assets/screenshots/home.webp" alt="Peek home and recent links" width="31%" />
-  <img src="assets/screenshots/post-viewer.webp" alt="Peek post viewer" width="31%" />
-  <img src="assets/screenshots/post-viewer-media.webp" alt="Peek video post viewer" width="31%" />
-</p>
-<p align="center">
-  <img src="assets/screenshots/video-flow.webp" alt="Peek full-screen video flow" width="31%" />
-  <img src="assets/screenshots/loading.webp" alt="Peek loading state" width="31%" />
-  <img src="assets/screenshots/unsupported-link.webp" alt="Peek unsupported link state" width="31%" />
-</p>
-
-## Current features
-
-- Paste links from the clipboard or open Instagram links directly.
-- Resolve public Instagram posts, reels, and carousels with photos and videos.
-- Read comments, load more replies, refresh content, and revisit recent links.
-- Open media in an edge-to-edge viewer with video playback and carousel navigation.
-- Cache resolved content locally for a quicker return experience.
-
-## Availability
-
-| Link type | Availability | Resolver |
-| --- | --- | --- |
-| Public Instagram posts (`/p/`) | Available | Direct logged-out GraphQL resolver |
-| Public Instagram reels (`/reel/`, `/reels/`) | Available | Direct GraphQL resolver, then hidden WebView fallback |
-| Public Instagram carousels | Available | Instagram resolver chain above |
-| Private posts, login-required content, challenges, consent flows | Unsupported | No resolver currently available |
-
-Resolvers are selected through a shared prioritized resolver chain, so adding a new source does not require changing the viewer UI.
-
-## Roadmap
-
-- [ ] Add more link sources, including Reddit, X/Twitter, TikTok, and YouTube.
-- [ ] Add more Instagram features, including Stories.
-- [ ] Improve sharing, link history, and source-specific viewing experiences.
-
-## Principle and architecture
-
-Peek separates link resolution from presentation. Source-specific resolvers normalize content into shared domain models; repositories handle caching and pagination; ViewModels expose screen state; stateless Jetpack Compose UI renders it.
-
-```mermaid
-flowchart LR
-    A[Shared link] --> B[Resolver chain]
-    B --> C[Normalized domain model]
-    C --> D[Repository + cache]
-    D --> E[ViewModel state]
-    E --> F[Jetpack Compose UI]
-```
-
-The app is a single-activity Kotlin/Jetpack Compose project. `domain` contains models, repository contracts, and use cases; `data` contains Instagram resolution, persistence, caching, and fixtures; `ui` contains navigation, ViewModels, mappers, and rendering.
-
-## Contributing
-
-Peek is early and intentionally small. Ideas, source integrations, design improvements, bug reports, and pull requests are all welcome—please include a short description and relevant tests when you can.
-
-## Build and verify
-
-Requires JDK 17 and Android SDK 36.
-
-```shell
-./gradlew :app:assembleDebug
-./gradlew :app:testDebugUnitTest :app:lintDebug
-./gradlew :app:validateDebugScreenshotTest
-./gradlew :app:connectedDebugAndroidTest
-```
-
-## Acknowledgements
-
-- Peek’s Instagram fetching logic is based on [Kittygram](https://codeberg.org/irelephant/kittygram).
+Build with JDK 17 and Android SDK 36 using `gradlew.bat :app:assembleDebug :app:testDebugUnitTest`. The debug APK is in `app/build/outputs/apk/debug/`. On Android 12 and newer, use Settings → Apps → Vista → Open by default to select the supported Instagram domains. If another app owns them, first disable its association. Vista also accepts shared post links.
