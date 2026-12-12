@@ -43,7 +43,8 @@ internal object PublishedFeed : InstagramPageLoader {
                 val image = post.optJSONObject("sizes")?.optJSONObject("medium")?.optString("mediaUrl")
                     ?: if (video.isEmpty()) post.optString("mediaUrl") else post.optString("thumbnailUrl")
                 if (!image.startsWith("https://")) continue
-                val item = FeedItem(code, image, post.optString("caption"), post.optBoolean("isReel"), video)
+                val isReel = post.optBoolean("isReel") || route.groupValues[1] == "reel" || video.isNotBlank()
+                val item = FeedItem(code, image, post.optString("caption"), isReel, video)
                 add(item)
                 resolved[item.url.trimEnd('/')] = ParsedInstagramMedia(
                     pk = post.getString("id"), code = code, caption = Caption(item.caption),

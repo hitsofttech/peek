@@ -125,9 +125,11 @@ internal data class Profile(val name: String, val avatar: String, val items: Lis
 internal object PublicFeed {
     val handle = Regex("[A-Za-z0-9._]{1,30}")
     val suggestions = listOf(PublishedFeed.account, "nasa", "natgeo", "instagram")
+    private const val BROWSER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
     private val client = OkHttpClient.Builder().followRedirects(false)
         .callTimeout(18, TimeUnit.SECONDS).build()
-    private val retryAfterMs = AtomicLong()
+    private val apiRetryAfterMs = AtomicLong()
     private class RateLimited : IOException("Instagram is limiting public requests. Try again later.")
     private class Restricted : IOException("Instagram did not make this content available without login.")
 
@@ -137,17 +139,27 @@ internal object PublicFeed {
                 ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis()
             }.getOrNull()?.coerceAtLeast(1000) ?: 60_000L
         val end = android.os.SystemClock.elapsedRealtime() + duration
-        retryAfterMs.updateAndGet { maxOf(it, end) }
+        apiRetryAfterMs.updateAndGet { maxOf(it, end) }
         throw RateLimited()
     }
 
     private suspend fun request(path: String, html: Boolean = false, cursor: String? = null): String {
-        if (android.os.SystemClock.elapsedRealtime() < retryAfterMs.get()) throw RateLimited()
+        if (!html && android.os.SystemClock.elapsedRealtime() < apiRetryAfterMs.get()) throw RateLimited()
         val url = "https://www.instagram.com/$path".toHttpUrl().newBuilder()
         if (cursor != null) url.addQueryParameter("max_id", cursor)
-        val builder = Request.Builder().url(url.build())
-        if (html) builder.header("Accept", "text/html")
-        else builder.header("X-IG-App-ID", "936619743392459").header("Accept", "application/json")
+        val builder = Request.Builder()
+            .url(url.build())
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", "https://www.instagram.com/")
+        if (html) {
+            builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        } else {
+            builder
+                .header("X-IG-App-ID", "936619743392459")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "XMLHttpRequest")
+        }
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(builder.build())
             continuation.invokeOnCancellation { call.cancel() }
@@ -156,7 +168,9 @@ internal object PublicFeed {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val body = response.use {
-                            if (it.code == 429) limit(it.header("Retry-After"))
+                            if (it.code == 429) {
+                                if (html) throw RateLimited() else limit(it.header("Retry-After"))
+                            }
                             if (it.isRedirect || it.code == 401 || it.code == 403) throw Restricted()
                             if (!it.isSuccessful) throw IOException("Instagram returned HTTP ${it.code}")
                             it.body?.string().orEmpty()
@@ -250,10 +264,12 @@ internal object PublicFeed {
     }
 
     private suspend fun firstPage(name: String): Pair<Profile, Boolean> {
+        var apiRateLimited: RateLimited? = null
         val user = try {
             json("api/v1/users/web_profile_info/?username=$name").optJSONObject("data")?.optJSONObject("user")
         } catch (e: RateLimited) {
-            throw e
+            apiRateLimited = e
+            null
         } catch (_: IOException) {
             null
         } catch (_: JSONException) {
@@ -263,10 +279,16 @@ internal object PublicFeed {
             if (user.optBoolean("is_private")) return unavailable(name, "This account is private.").copy(privateAccount = true) to false
             user.timeline(name)?.let { return it }
         }
-        // Public profile embeds are explicitly published by their owners. Never use cookies,
-        // credentials, or a redirect to a login page to fetch content.
-        val embed = PublicProfileEmbed.parse(name, request("$name/embed/", html = true)) ?: throw Restricted()
-        return embed
+        // Public profile embeds are explicitly published by their owners. Always attempt the
+        // embed fallback even when the JSON API returns 429; never use cookies or login walls.
+        val embed = try {
+            PublicProfileEmbed.parse(name, request("$name/embed/", html = true))
+        } catch (_: IOException) {
+            null
+        }
+        if (embed != null) return embed
+        apiRateLimited?.let { throw it }
+        throw Restricted()
     }
 
     private fun unavailable(name: String, reason: String) = Profile(name, "", emptyList(), "", false, reason)

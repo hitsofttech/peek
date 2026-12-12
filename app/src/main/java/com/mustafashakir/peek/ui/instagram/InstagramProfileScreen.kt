@@ -88,6 +88,7 @@ internal fun InstagramProfileScreen(
     onPasteFromClipboard: () -> Unit,
     onShareUrl: (String) -> Unit,
     onOpenLinkSettings: (() -> Unit)?,
+    directLinksEnabled: Boolean = false,
     onVideos: () -> Unit = {},
     onPublicPage: (String) -> Unit = {},
     onWatchAccountReels: ((List<Pair<Profile, FeedItem>>) -> Unit)? = null,
@@ -240,13 +241,24 @@ internal fun InstagramProfileScreen(
                             item(key = "profile_grid_shimmer") { ProfileGridSkeleton() }
                         } else {
                             item(key = "profile_empty") {
-                                ProfileEmptyState(
-                                    title = if (selectedTab == 0) "No public posts available" else "No public reels available",
-                                    subtitle = viewedProfile?.message
-                                        ?: "Instagram limits signed-out profile media for some accounts. Try refreshing or paste a direct post link.",
-                                    actionLabel = "Refresh",
-                                    onAction = onRefresh,
-                                )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    ProfileEmptyState(
+                                        title = if (selectedTab == 0) "No public posts available" else "No public reels available",
+                                        subtitle = viewedProfile?.message
+                                            ?: "Instagram limits signed-out profile media for some accounts. Open the public web page or paste a direct Reel link.",
+                                        actionLabel = if (selectedTab == 1) "Open public Reels page" else "Refresh",
+                                        onAction = {
+                                            if (selectedTab == 1) {
+                                                onPublicPage("https://www.instagram.com/$username/reels/")
+                                            } else {
+                                                onRefresh()
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -271,7 +283,11 @@ internal fun InstagramProfileScreen(
                             stat3 = recentPosts.size.toString() to "Recent",
                             displayTitle = "Vista for Android",
                             bio = "Signed-out Instagram experience · Local following, saved bookmarks, Reels & direct post downloads",
-                            linkLabel = if (onOpenLinkSettings != null) "Set up Instagram links (Open by default)" else null,
+                            linkLabel = when {
+                                onOpenLinkSettings == null -> null
+                                directLinksEnabled -> "Direct Instagram links enabled ✓ (Open by default)"
+                                else -> "Enable direct Instagram links (Android Open by default)"
+                            },
                             onAvatarClick = onOpenPeekSheet,
                             onLinkClick = { onOpenLinkSettings?.invoke() },
                         ) {

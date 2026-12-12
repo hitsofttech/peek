@@ -148,7 +148,8 @@ class InstagramLinkContentRepository(
         if (!uri.scheme.equals("https", ignoreCase = true)) return null
         if (uri.host?.lowercase() !in INSTAGRAM_HOSTS) return null
         val match = POST_PATH.matchEntire(uri.path.orEmpty().trimEnd('/')) ?: return null
-        val route = match.groupValues[1]
+        val rawRoute = match.groupValues[1]
+        val route = if (rawRoute == "tv") "p" else rawRoute
         val shortcode = match.groupValues[2]
         return CanonicalPost(shortcode, "https://www.instagram.com/$route/$shortcode/")
     }
@@ -287,7 +288,7 @@ class InstagramLinkContentRepository(
     private data class CanonicalPost(val shortcode: String, val canonicalUrl: String)
 
     private companion object {
-        val POST_PATH = Regex("/(p|reel|reels)/([A-Za-z0-9_-]+)")
-        val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com")
+        val POST_PATH = Regex("/(?:[A-Za-z0-9._]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)")
+        val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am")
     }
 }

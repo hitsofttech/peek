@@ -191,6 +191,6 @@ class InstagramDirectPageLoader(
         const val SHORTCODE_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
         val BASE_64: BigInteger = BigInteger.valueOf(64)
-        val POST_PATH = Regex("/(p|reel|reels)/([A-Za-z0-9_-]+)")
+        val POST_PATH = Regex("/(?:[A-Za-z0-9._]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)")
     }
 }

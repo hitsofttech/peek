@@ -267,7 +267,7 @@ class AndroidInstagramPageLoader(
             "(function() { return document.documentElement ? document.documentElement.innerHTML : null; })();"
         private const val LOG_TAG = "PeekInstagramWebView"
         private const val LOG_CHUNK_SIZE = 3_000
-        private val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com")
+        private val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am")
         private val WEBVIEW_SUPPORTED_PATH = Regex("/(reel|reels)/")
     }
 }

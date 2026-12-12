@@ -56,6 +56,11 @@ import com.mustafashakir.peek.ui.instagram.PostOptionsBottomSheet
 import com.mustafashakir.peek.ui.instagram.SettingsBottomSheet
 import com.mustafashakir.peek.ui.instagram.rememberMediaDownloadPolicy
 import com.mustafashakir.peek.ui.instagram.rememberSelectiveMediaDownloader
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.mustafashakir.peek.ui.navigation.DirectLinkStatus
+import com.mustafashakir.peek.ui.navigation.checkDirectInstagramLinkStatus
 import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -196,6 +201,18 @@ internal fun SocialHome(
     } else {
         null
     }
+    var directLinkStatus by remember { mutableStateOf(checkDirectInstagramLinkStatus(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                directLinkStatus = checkDirectInstagramLinkStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val directLinksEnabled = directLinkStatus == DirectLinkStatus.ENABLED || directLinkStatus == DirectLinkStatus.NOT_REQUIRED
 
     var pasteError by remember { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(InstaTab.HOME) }
@@ -441,6 +458,7 @@ internal fun SocialHome(
                 onPasteFromClipboard = ::pasteFromClipboard,
                 onShareUrl = ::shareUrl,
                 onOpenLinkSettings = openLinkSettings,
+                directLinksEnabled = directLinksEnabled,
                 onWatchAccountReels = { accountReels -> profileReelsModal = accountReels },
             )
         }
@@ -563,6 +581,7 @@ internal fun SocialHome(
                     onPasteFromClipboard = ::pasteFromClipboard,
                     onShareUrl = ::shareUrl,
                     onOpenLinkSettings = openLinkSettings,
+                    directLinksEnabled = directLinksEnabled,
                 )
             }
         }
@@ -621,6 +640,7 @@ internal fun SocialHome(
             hasLocalMarks = likedCodes.isNotEmpty() || savedCodes.isNotEmpty(),
             mediaPolicy = mediaPolicy,
             onUpdateMediaPolicy = updateMediaPolicy,
+            directLinksEnabled = directLinksEnabled,
             onDismiss = { showSettingsSheet = false },
             onRefreshAll = ::triggerRefresh,
             onClearLocalMarks = {

@@ -32,7 +32,11 @@ import com.mustafashakir.peek.ui.viewer.ViewerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>) {
+fun PeekNavigation(
+    container: AppContainer,
+    viewIntentUrl: MutableState<String?>,
+    viewIntentNonce: MutableState<Long>? = null,
+) {
     val backStack = rememberNavBackStack(HomeKey)
     val recentFlow = remember(container) { container.observeRecentContent() }
     val recent by recentFlow.collectAsStateWithLifecycle(emptyList())
@@ -41,6 +45,13 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         if (destination == HomeKey) {
             while (backStack.size > 1) backStack.removeLastOrNull()
         } else if (backStack.lastOrNull() != destination) {
+            backStack.add(destination)
+        }
+    }
+    fun replaceTop(url: String) {
+        val destination = socialDestination(url) ?: return
+        if (backStack.size > 1) backStack.removeLastOrNull()
+        if (destination != HomeKey && backStack.lastOrNull() != destination) {
             backStack.add(destination)
         }
     }
@@ -56,7 +67,7 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         if (backStack.size > 1) backStack.removeLastOrNull()
     }
 
-    LaunchedEffect(viewIntentUrl.value) {
+    LaunchedEffect(viewIntentUrl.value, viewIntentNonce?.value) {
         val url = viewIntentUrl.value ?: return@LaunchedEffect
         viewIntentUrl.value = null
         open(url)
@@ -88,7 +99,7 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
             entry<StoriesKey> { key -> SocialHome(recent, key.name, key.name, key.item, ::open, ::regularPop, onVideos = ::videos, onPublicPage = ::page) }
             entry<VideoHistoryKey> { key -> VideoHistoryScreen(key.owner, ::regularPop, ::open) }
             entry<FacebookPageKey> { key -> FacebookPublicPage(key.url, ::regularPop) }
-            entry<PublicPageKey> { key -> PublicPage(key.url, ::regularPop, ::open) }
+            entry<PublicPageKey> { key -> PublicPage(key.url, ::regularPop, ::open, ::replaceTop) }
             entry<ViewerKey> { key ->
                 val viewerViewModel: ViewerViewModel = viewModel(
                     factory = ViewerViewModel.Factory(key.url, container.openLink, container.refreshLink, container.loadMoreComments, container.viewerUiMapper),

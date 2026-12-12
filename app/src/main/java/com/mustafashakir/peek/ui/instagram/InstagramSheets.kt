@@ -831,6 +831,7 @@ internal fun SettingsBottomSheet(
     hasLocalMarks: Boolean,
     mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
     onUpdateMediaPolicy: (MediaDownloadPolicy) -> Unit = {},
+    directLinksEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onRefreshAll: () -> Unit,
     onClearLocalMarks: () -> Unit,
@@ -1056,8 +1057,16 @@ internal fun SettingsBottomSheet(
             if (onOpenLinkSettings != null) {
                 SheetMenuRow(
                     icon = Icons.Rounded.Link,
-                    label = "Set up Instagram links",
-                    subtitle = "Choose supported instagram.com domains in Android Open by default",
+                    label = if (directLinksEnabled) {
+                        "Direct Instagram links enabled ✓"
+                    } else {
+                        "Enable direct Instagram links"
+                    },
+                    subtitle = if (directLinksEnabled) {
+                        "Android Open by default is configured for Vista. Tap to manage domains."
+                    } else {
+                        "Android 12+ disables third-party web links by default. Tap → Add link → check instagram.com, www.instagram.com, m.instagram.com, instagr.am (and turn off Open supported links on the official Instagram app if installed)."
+                    },
                     onClick = {
                         onDismiss()
                         onOpenLinkSettings()

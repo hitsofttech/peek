@@ -180,11 +180,28 @@ class SelectiveDownloadAndFacebookTest {
         val html = """
             <a href="https://www.instagram.com/nasa/"><img src="https://example.invalid/avatar.jpg" /></a>
             <a href="https://www.instagram.com/nasa/reel/AbCd123/"><img src="https://example.invalid/r1.jpg" /></a>
+            <a href="https://www.instagram.com/p/VidHint99/"><span class="videoSprite"></span><img src="https://example.invalid/r2.jpg" /></a>
         """.trimIndent()
         val parsed = PublicProfileEmbed.parse("nasa", html)
         assertNotNull(parsed)
-        assertEquals(1, parsed!!.first.items.size)
-        assertTrue(parsed.first.items.single().reel)
-        assertEquals("AbCd123", parsed.first.items.single().code)
+        assertEquals(2, parsed!!.first.items.size)
+        assertTrue(parsed.first.items.all { it.reel })
+        assertEquals(listOf("AbCd123", "VidHint99"), parsed.first.items.map { it.code })
+    }
+
+    @Test
+    fun mobileAndShortInstagramUrlsRouteToNativeScreens() {
+        assertEquals(
+            com.mustafashakir.peek.ui.navigation.ViewerKey("https://www.instagram.com/reel/AbC123/"),
+            com.mustafashakir.peek.ui.navigation.instagramDestination("https://m.instagram.com/reel/AbC123/?igsh=xyz"),
+        )
+        assertEquals(
+            com.mustafashakir.peek.ui.navigation.ViewerKey("https://www.instagram.com/p/XyZ789/"),
+            com.mustafashakir.peek.ui.navigation.instagramDestination("https://instagr.am/p/XyZ789/"),
+        )
+        assertEquals(
+            com.mustafashakir.peek.ui.navigation.AccountKey("nasa"),
+            com.mustafashakir.peek.ui.navigation.instagramDestination("https://www.instagram.com/nasa/reels/"),
+        )
     }
 }
