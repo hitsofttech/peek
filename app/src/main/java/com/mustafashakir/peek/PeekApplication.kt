@@ -19,7 +19,7 @@ class PeekApplication : Application(), SingletonImageLoader.Factory {
                 val request = chain.request()
                 val updated = if (request.header("User-Agent") == null) {
                     request.newBuilder()
-                        .header("User-Agent", "Vista/1.2.1 (Android; https://github.com/hitsofttech/peek)")
+                        .header("User-Agent", "Vista/1.2.4 (Android; https://github.com/hitsofttech/peek)")
                         .build()
                 } else {
                     request

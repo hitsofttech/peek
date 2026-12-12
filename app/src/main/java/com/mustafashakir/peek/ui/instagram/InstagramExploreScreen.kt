@@ -33,10 +33,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -63,10 +68,13 @@ import coil3.compose.AsyncImage
 import com.mustafashakir.peek.data.instagram.FeaturedReels
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.Profile
+import com.mustafashakir.peek.data.instagram.PublicAccountSearch
 import com.mustafashakir.peek.data.instagram.PublicFeed
+import com.mustafashakir.peek.data.instagram.PublicSearchAccount
 import com.mustafashakir.peek.data.instagram.PublishedFeed
 import com.mustafashakir.peek.ui.theme.Inter
 import com.mustafashakir.peek.ui.theme.LocalInstagramColors
+import kotlinx.coroutines.delay
 
 private enum class ExploreChip(val label: String) {
     ALL("All"),
@@ -82,6 +90,7 @@ internal fun InstagramExploreScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     names: List<String>,
+    indexedOwners: List<String> = emptyList(),
     profiles: Map<String, Profile>,
     feed: List<Pair<Profile, FeedItem>>,
     follows: Set<String>,
@@ -91,6 +100,10 @@ internal fun InstagramExploreScreen(
     onOpenUrl: (String) -> Unit,
     onToggleFollow: (String) -> Unit,
     onOpenLinkSettings: (() -> Unit)?,
+    onOpenDiscoveryBrowser: ((DiscoverySearchEngine, String) -> Unit)? = null,
+    onBatchPasteFromClipboard: (() -> Unit)? = null,
+    autoDetectClipboard: Boolean = false,
+    onToggleAutoDetectClipboard: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
@@ -104,6 +117,20 @@ internal fun InstagramExploreScreen(
     val cleanHandle = trimmed.removePrefix("@").lowercase()
     val isDirectUrl = com.mustafashakir.peek.ui.navigation.socialDestination(trimmed) != null
     val isValidHandle = PublicFeed.handle.matches(cleanHandle)
+
+    var directoryResults by remember { mutableStateOf<List<PublicSearchAccount>>(emptyList()) }
+    var searchingDirectory by remember { mutableStateOf(false) }
+    LaunchedEffect(trimmed, isDirectUrl) {
+        if (trimmed.length < 2 || isDirectUrl) {
+            directoryResults = emptyList()
+            searchingDirectory = false
+            return@LaunchedEffect
+        }
+        searchingDirectory = true
+        delay(320)
+        directoryResults = PublicAccountSearch.search(trimmed, limit = 12)
+        searchingDirectory = false
+    }
 
     val filteredFeed = remember(feed, selectedChip, follows, cleanHandle) {
         val base = when (selectedChip) {
@@ -120,8 +147,8 @@ internal fun InstagramExploreScreen(
         }
     }
 
-    val discoverableAccounts = remember(names) {
-        (names + FeaturedReels.entries.map { it.first.name }).distinctBy { it.lowercase() }
+    val discoverableAccounts = remember(names, indexedOwners) {
+        (names + indexedOwners + FeaturedReels.entries.map { it.first.name }).distinctBy { it.lowercase() }
     }
     val filteredAccounts = remember(discoverableAccounts, cleanHandle) {
         if (cleanHandle.isBlank()) discoverableAccounts
@@ -187,6 +214,10 @@ internal fun InstagramExploreScreen(
                                 when {
                                     isDirectUrl -> onOpenUrl(trimmed)
                                     isValidHandle -> onOpenUrl("https://www.instagram.com/$cleanHandle/")
+                                    directoryResults.isNotEmpty() ->
+                                        onOpenUrl("https://www.instagram.com/${directoryResults.first().username}/")
+                                    onOpenDiscoveryBrowser != null && trimmed.isNotBlank() ->
+                                        onOpenDiscoveryBrowser(DiscoverySearchEngine.DDG_ACCOUNTS, trimmed)
                                 }
                             },
                         ),
@@ -329,7 +360,66 @@ internal fun InstagramExploreScreen(
                     }
                 }
 
-                // Accounts Mode or Search Results
+                // Web Search, Discovery Browser & Clipboard Automation Hub
+                if (onOpenDiscoveryBrowser != null && (trimmed.isNotEmpty() || selectedChip == ExploreChip.ACCOUNTS || selectedChip == ExploreChip.ALL)) {
+                    item(key = "web_discovery_hub") {
+                        WebDiscoveryHubCard(
+                            query = trimmed,
+                            onOpenEngine = { engine -> onOpenDiscoveryBrowser(engine, trimmed) },
+                            onBatchPaste = onBatchPasteFromClipboard,
+                            autoDetectClipboard = autoDetectClipboard,
+                            onToggleAutoDetectClipboard = onToggleAutoDetectClipboard,
+                        )
+                    }
+                }
+
+                // Live Verified Public Directory Account Search Results
+                if (trimmed.length >= 2 && !isDirectUrl) {
+                    if (searchingDirectory) {
+                        item(key = "directory_loading") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.accentBlue,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Searching public account directory for \"$trimmed\"…",
+                                    color = colors.textSecondary,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp),
+                                )
+                            }
+                        }
+                    } else if (directoryResults.isNotEmpty()) {
+                        item(key = "directory_header") {
+                            Text(
+                                text = "Public directory results (${directoryResults.size})",
+                                color = colors.textPrimary,
+                                style = TextStyle(fontFamily = Inter, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        items(directoryResults, key = { "dir_${it.username}" }) { result ->
+                            AccountListRow(
+                                name = result.username,
+                                avatarUrl = profiles[result.username]?.avatar?.ifBlank { null }
+                                    ?: result.avatarUrl.ifBlank { null },
+                                subtitle = "${result.displayName} · ${result.description}",
+                                isFollowing = result.username in follows,
+                                onOpenProfile = { onOpenUrl("https://www.instagram.com/${result.username}/") },
+                                onToggleFollow = { onToggleFollow(result.username) },
+                            )
+                        }
+                    }
+                }
+
+                // Accounts Mode or Local Search Results
                 if (selectedChip == ExploreChip.ACCOUNTS || trimmed.isNotEmpty()) {
                     if (selectedChip == ExploreChip.ACCOUNTS && onOpenLinkSettings != null) {
                         item(key = "open_by_default_card") {
@@ -717,6 +807,176 @@ private fun ExploreTile(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun WebDiscoveryHubCard(
+    query: String,
+    onOpenEngine: (DiscoverySearchEngine) -> Unit,
+    onBatchPaste: (() -> Unit)?,
+    autoDetectClipboard: Boolean,
+    onToggleAutoDetectClipboard: ((Boolean) -> Unit)?,
+) {
+    val colors = LocalInstagramColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceVariant)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentBlueContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TravelExplore,
+                    contentDescription = null,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (query.isBlank()) {
+                        "Web Account & Reel Finder Browser"
+                    } else {
+                        "Find \"$query\" via Web Search & Add to Vista"
+                    },
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    text = "Search Google, DuckDuckGo, or IG Desktop · 1-tap click or import all Reels",
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
+                )
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item(key = "btn_google_reels") {
+                DiscoveryLaunchPill(
+                    label = "Google Reels",
+                    primary = true,
+                    onClick = { onOpenEngine(DiscoverySearchEngine.GOOGLE_REELS) },
+                )
+            }
+            item(key = "btn_google_acc") {
+                DiscoveryLaunchPill(
+                    label = "Google Accounts",
+                    primary = false,
+                    onClick = { onOpenEngine(DiscoverySearchEngine.GOOGLE_ACCOUNTS) },
+                )
+            }
+            item(key = "btn_ig_desktop") {
+                DiscoveryLaunchPill(
+                    label = "IG Desktop",
+                    primary = false,
+                    onClick = { onOpenEngine(DiscoverySearchEngine.IG_DESKTOP) },
+                )
+            }
+            item(key = "btn_bing_reels") {
+                DiscoveryLaunchPill(
+                    label = "Bing Reels",
+                    primary = false,
+                    onClick = { onOpenEngine(DiscoverySearchEngine.BING_REELS) },
+                )
+            }
+            item(key = "btn_ddg_reels") {
+                DiscoveryLaunchPill(
+                    label = "DDG Reels",
+                    primary = false,
+                    onClick = { onOpenEngine(DiscoverySearchEngine.DDG_REELS) },
+                )
+            }
+            if (onBatchPaste != null) {
+                item(key = "btn_multi_paste") {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.background)
+                            .clickable(role = Role.Button, onClick = onBatchPaste)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Paste & Import Links",
+                            color = colors.accentBlue,
+                            style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (onToggleAutoDetectClipboard != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Auto-detect copied Instagram links on app resume",
+                    color = colors.textSecondary,
+                    style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = autoDetectClipboard,
+                    onCheckedChange = onToggleAutoDetectClipboard,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = colors.accentBlue,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryLaunchPill(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalInstagramColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (primary) colors.accentBlue else colors.background)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (primary) colors.onAccentBlue else colors.textPrimary,
+            style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+        )
     }
 }
 

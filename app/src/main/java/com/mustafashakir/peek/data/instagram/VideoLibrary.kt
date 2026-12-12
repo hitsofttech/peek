@@ -22,6 +22,8 @@ internal data class VideoRecord(
 
 /** Permanent post links outlive signed media URLs. Playback events are separate from discovery. */
 internal class VideoLibrary(context: Context, database: String? = "vista.db") : SQLiteOpenHelper(context, database, null, 2) {
+    private val appContext = context.applicationContext
+    private val desktopWebLoader by lazy { DesktopWebProfileLoader(appContext) }
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + io)
     private val changes = MutableStateFlow(0L)
@@ -31,35 +33,89 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
     private val sessions = mutableMapOf<String, MutableStateFlow<Profile?>>()
     private val fullSync = mutableSetOf<String>()
     private val running = mutableSetOf<String>()
+    private val scanningWeb = MutableStateFlow<Set<String>>(emptySet())
     private val network = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+
+    val activeDesktopScans: StateFlow<Set<String>> get() = scanningWeb
 
     @androidx.annotation.MainThread
     fun sync(name: String, refresh: Boolean, includeOlder: Boolean): StateFlow<Profile?> {
-        sessions[name]?.let { if ((!includeOlder || name in fullSync) && (name in running || !refresh)) return it }
+        val cleanName = name.trim().removePrefix("@").lowercase()
+        sessions[cleanName]?.let { if ((!includeOlder || cleanName in fullSync) && (cleanName in running || !refresh)) return it }
         val state = MutableStateFlow<Profile?>(null)
-        sessions[name] = state
-        if (includeOlder) fullSync += name else fullSync -= name
-        running += name
+        sessions[cleanName] = state
+        if (includeOlder) fullSync += cleanName else fullSync -= cleanName
+        running += cleanName
         network.launch {
             try {
                 val posts = linkedMapOf<String, FeedItem>()
-                state.value = PublicFeed.sync(name, includeOlder) { page ->
+                var latestProfile = PublicFeed.sync(cleanName, includeOlder) { page ->
                     index(page.items.map { page to it })
                     page.items.forEach { posts[it.code] = it }
                     state.value = page.copy(items = posts.values.toList())
+                }
+
+                // Merge any locally indexed items already stored in vista.db for this owner
+                val cachedEntries = runCatching { cached(setOf(cleanName), emptySet()) }.getOrDefault(emptyList())
+                var fallbackAvatar = latestProfile.avatar
+                cachedEntries.forEach { (cachedAuthor, cachedItem) ->
+                    if (fallbackAvatar.isBlank() && cachedAuthor.avatar.isNotBlank()) {
+                        fallbackAvatar = cachedAuthor.avatar
+                    }
+                    val existing = posts[cachedItem.code]
+                    if (existing == null) {
+                        posts[cachedItem.code] = cachedItem
+                    }
+                }
+                if (posts.isNotEmpty() && (!latestProfile.accessible || latestProfile.items.size < posts.size)) {
+                    latestProfile = latestProfile.copy(
+                        avatar = fallbackAvatar,
+                        items = posts.values.toList(),
+                        accessible = true,
+                    )
+                }
+                state.value = latestProfile
+
+                // If bare HTTP failed or returned zero Reels for a non-private account, run Desktop WebView extraction!
+                val hasReels = posts.values.any { it.reel || it.video.isNotBlank() || it.children.isNotEmpty() }
+                val shouldRunDesktopWeb = cleanName != PublishedFeed.account &&
+                    !latestProfile.privateAccount &&
+                    (includeOlder || refresh || !latestProfile.accessible || !hasReels)
+                if (shouldRunDesktopWeb) {
+                    scanningWeb.update { it + cleanName }
+                    try {
+                        val desktopProfile = desktopWebLoader.loadProfile(cleanName)
+                        if (desktopProfile != null) {
+                            if (desktopProfile.privateAccount && posts.isEmpty()) {
+                                latestProfile = desktopProfile
+                                state.value = latestProfile
+                            } else if (desktopProfile.items.isNotEmpty()) {
+                                index(desktopProfile.items.map { desktopProfile to it })
+                                val merged = DesktopWebProfileLoader.mergeProfiles(
+                                    latestProfile.copy(items = posts.values.toList()),
+                                    desktopProfile,
+                                )
+                                latestProfile = merged
+                                state.value = merged
+                            }
+                        }
+                    } finally {
+                        scanningWeb.update { it - cleanName }
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 Log.w("VideoLibrary", "Public sync failed", error)
-                if (state.value == null) state.value = Profile(name, "", emptyList(), "", false, "Could not load this profile.")
+                if (state.value == null) state.value = Profile(cleanName, "", emptyList(), "", false, "Could not load this profile.")
             } finally {
-                if (sessions[name] === state) running -= name
+                scanningWeb.update { it - cleanName }
+                if (sessions[cleanName] === state) running -= cleanName
             }
             delay(90_000)
-            if (sessions[name] === state) {
-                sessions.remove(name)
-                fullSync -= name
+            if (sessions[cleanName] === state) {
+                sessions.remove(cleanName)
+                fullSync -= cleanName
             }
         }
         return state
@@ -173,22 +229,98 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
     }
 
     suspend fun cached(owners: Set<String>, marks: Set<String>): List<Pair<Profile, FeedItem>> = withContext(io) {
-        if (owners.isEmpty() && marks.isEmpty()) return@withContext emptyList()
+        val normalizedOwners = owners.map { it.lowercase() }.toSet()
+        if (normalizedOwners.isEmpty() && marks.isEmpty()) return@withContext emptyList()
         readableDatabase.rawQuery(
             "SELECT owner, avatar, code, image, title, reel, video FROM media ORDER BY discovered DESC, rowid ASC",
             null,
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    val name = cursor.getString(0)
+                    val name = cursor.getString(0).lowercase()
                     val code = cursor.getString(2)
-                    if (name !in owners && code !in marks) continue
-                    val author = Profile(name, cursor.getString(1), emptyList(), "", false)
-                    val item = FeedItem(code, cursor.getString(3), cursor.getString(4), cursor.getInt(5) == 1, cursor.getString(6))
+                    if (name !in normalizedOwners && code !in marks) continue
+                    val author = Profile(name, cursor.getString(1).orEmpty(), emptyList(), "", true)
+                    val item = FeedItem(
+                        code = code,
+                        image = cursor.getString(3).orEmpty(),
+                        caption = cursor.getString(4).orEmpty(),
+                        reel = cursor.getInt(5) == 1,
+                        video = cursor.getString(6).orEmpty(),
+                    )
                     add(author to item)
                 }
             }
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeCached(owners: Set<String>, marks: Set<String>) = changes.mapLatest {
+        cached(owners, marks)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeIndexedOwners() = changes.mapLatest {
+        withContext(io) {
+            readableDatabase.rawQuery(
+                "SELECT DISTINCT owner FROM media WHERE owner != '' ORDER BY discovered DESC",
+                null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val owner = cursor.getString(0)?.trim()?.lowercase().orEmpty()
+                        if (PublicFeed.handle.matches(owner)) add(owner)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Imports discovered Reels/posts from the Discovery Browser, search results, or clipboard
+     * directly into `vista.db` and updates any active profile session immediately.
+     */
+    fun importDiscoveredMedia(
+        mediaLinks: List<DiscoveredMediaLink>,
+        fallbackOwner: String? = null,
+    ): Int {
+        if (mediaLinks.isEmpty()) return 0
+        val cleanFallback = fallbackOwner?.trim()?.removePrefix("@")?.lowercase()
+            ?.takeIf { PublicFeed.handle.matches(it) }
+        val entries = mediaLinks.mapNotNull { link ->
+            val owner = (link.ownerHint ?: cleanFallback ?: "discovered")
+                .trim()
+                .removePrefix("@")
+                .lowercase()
+            if (owner.isBlank()) return@mapNotNull null
+            val profile = Profile(owner, "", emptyList(), "", true)
+            val feedItem = FeedItem(
+                code = link.code,
+                image = link.thumbnailUrl,
+                caption = link.title,
+                reel = link.isReel,
+                video = "",
+            )
+            profile to feedItem
+        }
+        if (entries.isEmpty()) return 0
+        index(entries)
+        network.launch {
+            entries.groupBy { it.first.name }.forEach { (owner, ownerEntries) ->
+                val activeFlow = sessions[owner]
+                if (activeFlow != null) {
+                    val importedProfile = Profile(
+                        name = owner,
+                        avatar = activeFlow.value?.avatar.orEmpty(),
+                        items = ownerEntries.map { it.second },
+                        id = activeFlow.value?.id.orEmpty(),
+                        accessible = true,
+                    )
+                    activeFlow.value = DesktopWebProfileLoader.mergeProfiles(activeFlow.value, importedProfile)
+                }
+            }
+        }
+        return entries.size
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

@@ -95,6 +95,7 @@ internal fun PeekLinkBottomSheet(
     onDismiss: () -> Unit,
     onPasteFromClipboard: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenDiscoveryBrowser: ((String) -> Unit)? = null,
 ) {
     val colors = LocalInstagramColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -115,6 +116,9 @@ internal fun PeekLinkBottomSheet(
         if (target != null) {
             onDismiss()
             onOpenUrl(target)
+        } else if (onOpenDiscoveryBrowser != null) {
+            onDismiss()
+            onOpenDiscoveryBrowser(trimmed)
         }
     }
 
@@ -166,6 +170,37 @@ internal fun PeekLinkBottomSheet(
                     color = colors.onAccentBlue,
                     style = TextStyle(fontFamily = Inter, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                 )
+            }
+
+            if (onOpenDiscoveryBrowser != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceVariant)
+                        .clickable(role = Role.Button) {
+                            val seed = input.trim()
+                            onDismiss()
+                            onOpenDiscoveryBrowser(seed)
+                        }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = colors.accentBlue,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Browse Web Search & Import Reels / Accounts",
+                        color = colors.accentBlue,
+                        style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                }
             }
 
             // Direct URL or @username input

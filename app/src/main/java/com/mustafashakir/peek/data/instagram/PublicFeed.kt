@@ -126,7 +126,7 @@ internal object PublicFeed {
     val handle = Regex("[A-Za-z0-9._]{1,30}")
     val suggestions = listOf(PublishedFeed.account, "nasa", "natgeo", "instagram")
     private const val BROWSER_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
     private val client = OkHttpClient.Builder().followRedirects(false)
         .callTimeout(18, TimeUnit.SECONDS).build()
     private val apiRetryAfterMs = AtomicLong()
@@ -151,14 +151,24 @@ internal object PublicFeed {
             .url(url.build())
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-CH-UA", "\"Chromium\";v=\"135\", \"Not)A;Brand\";v=\"24\"")
+            .header("Sec-CH-UA-Mobile", "?0")
+            .header("Sec-CH-UA-Platform", "\"Windows\"")
             .header("Referer", "https://www.instagram.com/")
         if (html) {
-            builder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            builder
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "none")
         } else {
             builder
                 .header("X-IG-App-ID", "936619743392459")
                 .header("Accept", "application/json")
                 .header("X-Requested-With", "XMLHttpRequest")
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Site", "same-origin")
         }
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(builder.build())
@@ -367,7 +377,20 @@ internal fun JSONObject.timeline(name: String): Pair<Profile, Boolean>? {
     } else {
         emptyList()
     }
-    val posts = (timelinePosts + felixPosts).distinctBy { it.code }
+    val clipsEdges = (optJSONObject("edge_clips_timeline")
+        ?: optJSONObject("xdt_api__v1__clips__user__connection_v2"))?.optJSONArray("edges")
+    val clipsPosts = if (clipsEdges != null) {
+        (0 until clipsEdges.length()).mapNotNull { i ->
+            val edgeNode = clipsEdges.optJSONObject(i)?.optJSONObject("node")
+            val mediaObj = edgeNode?.optJSONObject("media") ?: edgeNode
+            mediaObj?.asFeedItem()?.let { item ->
+                if (item.children.isEmpty()) item.copy(reel = true) else item
+            }
+        }
+    } else {
+        emptyList()
+    }
+    val posts = (timelinePosts + felixPosts + clipsPosts).distinctBy { it.code }
     if (posts.isEmpty() && (edges.length() > 0 || timeline.optInt("count") > 0)) return null
     val more = timeline.optJSONObject("page_info")?.optBoolean("has_next_page") ?: (timeline.optInt("count") > posts.size)
     return Profile(name, text("profile_pic_url"), posts, text("id").ifBlank { text("pk") }, true) to more

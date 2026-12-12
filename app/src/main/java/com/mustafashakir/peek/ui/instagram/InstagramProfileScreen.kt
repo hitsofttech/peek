@@ -25,20 +25,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -89,13 +97,18 @@ internal fun InstagramProfileScreen(
     onShareUrl: (String) -> Unit,
     onOpenLinkSettings: (() -> Unit)?,
     directLinksEnabled: Boolean = false,
+    isScanningDesktopWeb: Boolean = false,
     onVideos: () -> Unit = {},
     onPublicPage: (String) -> Unit = {},
     onWatchAccountReels: ((List<Pair<Profile, FeedItem>>) -> Unit)? = null,
+    onOpenDiscoveryBrowser: ((DiscoverySearchEngine) -> Unit)? = null,
+    onCopyLink: ((String) -> Unit)? = null,
+    onDownloadReelItem: ((FeedItem) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
     var selectedTab by rememberSaveable(viewedProfileName) { mutableIntStateOf(0) }
+    var reelsListMode by rememberSaveable(viewedProfileName) { mutableStateOf(true) }
     val reelsOnly = remember(profilePosts) {
         profilePosts.flatMap { (author, post) -> post.expandReels(author) }
             .distinctBy { it.second.code }
@@ -194,34 +207,69 @@ internal fun InstagramProfileScreen(
                     }
 
                     item(key = "account_videos") {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (reelsOnly.isNotEmpty() && onWatchAccountReels != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (reelsOnly.isNotEmpty() && onWatchAccountReels != null) {
+                                    ProfileActionButton(
+                                        label = "Play Reels (${reelsOnly.size})",
+                                        primary = true,
+                                        onClick = { onWatchAccountReels(reelsOnly) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (onOpenDiscoveryBrowser != null) {
+                                    ProfileActionButton(
+                                        label = "Web Finder",
+                                        primary = reelsOnly.isEmpty(),
+                                        onClick = { onOpenDiscoveryBrowser(DiscoverySearchEngine.IG_DESKTOP) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (hasLiveStory) {
+                                    ProfileActionButton(
+                                        label = "View Story",
+                                        primary = false,
+                                        onClick = { onOpenStory(username) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 ProfileActionButton(
-                                    label = "Reels (${reelsOnly.size})",
-                                    primary = true,
-                                    onClick = { onWatchAccountReels(reelsOnly) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (hasLiveStory) {
-                                ProfileActionButton(
-                                    label = "View Story",
+                                    label = "Video links",
                                     primary = false,
-                                    onClick = { onOpenStory(username) },
+                                    onClick = onVideos,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            ProfileActionButton(
-                                label = "Video links",
-                                primary = false,
-                                onClick = onVideos,
-                                modifier = Modifier.weight(1f),
-                            )
+
+                            if (isScanningDesktopWeb) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surfaceVariant)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "Scanning desktop web profile for @$username Reels…",
+                                        color = colors.textPrimary,
+                                        style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                    )
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                                        color = colors.accentBlue,
+                                        trackColor = colors.divider,
+                                    )
+                                }
+                            }
                         }
                     }
                     item(key = "public_tabs") {
@@ -236,8 +284,79 @@ internal fun InstagramProfileScreen(
                     }
 
                     val displayedPosts = if (selectedTab == 0) profilePosts else reelsOnly
+                    if (selectedTab == 1 && reelsOnly.isNotEmpty()) {
+                        item(key = "reels_list_toolbar") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${reelsOnly.size} Reels found for @$username",
+                                    color = colors.textSecondary,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (reelsListMode) colors.textPrimary else colors.surfaceVariant)
+                                            .clickable(role = Role.Button) { reelsListMode = true }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ViewList,
+                                                contentDescription = "List view",
+                                                tint = if (reelsListMode) colors.background else colors.textPrimary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "List",
+                                                color = if (reelsListMode) colors.background else colors.textPrimary,
+                                                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (!reelsListMode) colors.textPrimary else colors.surfaceVariant)
+                                            .clickable(role = Role.Button) { reelsListMode = false }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GridView,
+                                                contentDescription = "Grid view",
+                                                tint = if (!reelsListMode) colors.background else colors.textPrimary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Grid",
+                                                color = if (!reelsListMode) colors.background else colors.textPrimary,
+                                                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (displayedPosts.isEmpty()) {
-                        if (isLoading) {
+                        if (isLoading || isScanningDesktopWeb) {
                             item(key = "profile_grid_shimmer") { ProfileGridSkeleton() }
                         } else {
                             item(key = "profile_empty") {
@@ -246,20 +365,93 @@ internal fun InstagramProfileScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     ProfileEmptyState(
-                                        title = if (selectedTab == 0) "No public posts available" else "No public reels available",
-                                        subtitle = viewedProfile?.message
-                                            ?: "Instagram limits signed-out profile media for some accounts. Open the public web page or paste a direct Reel link.",
-                                        actionLabel = if (selectedTab == 1) "Open public Reels page" else "Refresh",
+                                        title = if (selectedTab == 0) "No public posts available" else "No public reels indexed yet",
+                                        subtitle = (viewedProfile?.message?.let { "$it · " }.orEmpty()) +
+                                            "Use Web Search or Desktop Reels Finder to discover and 1-tap import @$username's public Reels.",
+                                        actionLabel = if (onOpenDiscoveryBrowser != null) {
+                                            "Search & Import @$username Reels"
+                                        } else if (selectedTab == 1) {
+                                            "Open public Reels page"
+                                        } else {
+                                            "Refresh"
+                                        },
                                         onAction = {
-                                            if (selectedTab == 1) {
-                                                onPublicPage("https://www.instagram.com/$username/reels/")
-                                            } else {
-                                                onRefresh()
+                                            when {
+                                                onOpenDiscoveryBrowser != null ->
+                                                    onOpenDiscoveryBrowser(DiscoverySearchEngine.DDG_REELS)
+                                                selectedTab == 1 ->
+                                                    onPublicPage("https://www.instagram.com/$username/reels/")
+                                                else -> onRefresh()
                                             }
                                         },
                                     )
+                                    if (onOpenDiscoveryBrowser != null) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(bottom = 24.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(colors.surfaceVariant)
+                                                    .clickable(role = Role.Button) {
+                                                        onOpenDiscoveryBrowser(DiscoverySearchEngine.GOOGLE_REELS)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Google Reels Search",
+                                                    color = colors.textPrimary,
+                                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(colors.surfaceVariant)
+                                                    .clickable(role = Role.Button) {
+                                                        onOpenDiscoveryBrowser(DiscoverySearchEngine.IG_DESKTOP)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            ) {
+                                                Text(
+                                                    text = "IG Desktop Browser",
+                                                    color = colors.textPrimary,
+                                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    } else if (selectedTab == 1 && reelsListMode) {
+                        items(
+                            count = reelsOnly.size,
+                            key = { idx -> "reel_list_item_${reelsOnly[idx].second.code}" },
+                        ) { idx ->
+                            val entry = reelsOnly[idx]
+                            AccountReelListRow(
+                                index = idx,
+                                entry = entry,
+                                onPlayReel = {
+                                    if (onWatchAccountReels != null) {
+                                        // Start vertical Reels player beginning at the tapped Reel!
+                                        val reordered = reelsOnly.drop(idx) + reelsOnly.take(idx)
+                                        onWatchAccountReels(reordered)
+                                    } else {
+                                        onOpenUrl(entry.second.url)
+                                    }
+                                },
+                                onOpenPost = { onOpenUrl(entry.second.url) },
+                                onCopyLink = onCopyLink?.let { copy -> { copy(entry.second.url) } },
+                                onDownload = onDownloadReelItem?.let { dl -> { dl(entry.second) } },
+                            )
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = colors.divider,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
                         }
                     } else {
                         val rows = displayedPosts.chunked(3)
@@ -737,7 +929,8 @@ private fun ProfileActionButton(
             .height(34.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(if (primary) colors.accentBlue else colors.surfaceVariant)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -903,5 +1096,173 @@ private fun ProfileEmptyState(
                 .clickable(role = Role.Button, onClick = onAction)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         )
+    }
+}
+
+@Composable
+private fun AccountReelListRow(
+    index: Int,
+    entry: Pair<Profile, FeedItem>,
+    onPlayReel: () -> Unit,
+    onOpenPost: () -> Unit,
+    onCopyLink: (() -> Unit)?,
+    onDownload: (() -> Unit)?,
+) {
+    val (author, post) = entry
+    val colors = LocalInstagramColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onPlayReel)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 72.dp, height = 96.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.shimmerBase),
+            contentAlignment = Alignment.Center,
+        ) {
+            ShimmerBox(Modifier.fillMaxSize())
+            if (post.image.isNotBlank()) {
+                AsyncImage(
+                    model = post.image,
+                    contentDescription = post.caption.ifBlank { "Reel ${index + 1} by ${author.name}" },
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                IgReelsIcon(
+                    selected = false,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "#${index + 1}",
+                    color = Color.White,
+                    style = TextStyle(fontFamily = Inter, fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+
+        val formattedTitle = remember(author.name, post.code, post.caption) {
+            val cap = post.caption.trim()
+            when {
+                cap.isBlank() -> "@${author.name} · Reel ${post.code}"
+                Regex("^[0-9.,]+\\s*[KMBkmb]?$").matches(cap) ->
+                    "@${author.name} · Reel ${post.code} · $cap views"
+                else -> cap
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = formattedTitle,
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
+            )
+            Text(
+                text = post.url,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(colors.accentBlue)
+                        .clickable(role = Role.Button, onClick = onPlayReel)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "Play Reel",
+                        color = colors.onAccentBlue,
+                        style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(colors.surfaceVariant)
+                        .clickable(role = Role.Button, onClick = onOpenPost)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "Details",
+                        color = colors.textPrimary,
+                        style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                    )
+                }
+                if (onCopyLink != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.surfaceVariant)
+                            .clickable(role = Role.Button, onClick = onCopyLink),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy Reel link",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                if (onDownload != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.surfaceVariant)
+                            .clickable(role = Role.Button, onClick = onDownload),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "Download Reel",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

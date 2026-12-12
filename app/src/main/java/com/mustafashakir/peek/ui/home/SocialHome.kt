@@ -6,12 +6,20 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,14 +32,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mustafashakir.peek.data.instagram.DiscoveryScanResult
 import com.mustafashakir.peek.data.instagram.FeaturedReels
 import com.mustafashakir.peek.data.instagram.CarouselVideo
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.FollowedStoryBuilder
+import com.mustafashakir.peek.data.instagram.InstagramDiscoveryParser
 import com.mustafashakir.peek.data.instagram.Profile
 import com.mustafashakir.peek.data.instagram.PublicFeed
 import com.mustafashakir.peek.data.instagram.Story
@@ -43,6 +62,8 @@ import com.mustafashakir.peek.domain.usecase.ExtractUrlFromTextUseCase
 import com.mustafashakir.peek.data.media.DownloadMediaType
 import com.mustafashakir.peek.ui.instagram.ActivityBottomSheet
 import com.mustafashakir.peek.ui.instagram.DirectLinksBottomSheet
+import com.mustafashakir.peek.ui.instagram.DiscoveryBrowserDialog
+import com.mustafashakir.peek.ui.instagram.DiscoverySearchEngine
 import com.mustafashakir.peek.ui.instagram.FeedFilter
 import com.mustafashakir.peek.ui.instagram.InstaTab
 import com.mustafashakir.peek.ui.instagram.InstagramBottomNavBar
@@ -61,6 +82,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.mustafashakir.peek.ui.navigation.DirectLinkStatus
 import com.mustafashakir.peek.ui.navigation.checkDirectInstagramLinkStatus
+import com.mustafashakir.peek.ui.theme.Inter
 import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -122,6 +144,11 @@ internal fun SocialHome(
     var seenStories by remember {
         mutableStateOf(uiStore.getStringSet("seen_stories", emptySet()).orEmpty().toSet())
     }
+    var autoDetectClipboard by remember {
+        mutableStateOf(uiStore.getBoolean("auto_detect_clipboard", false))
+    }
+    var detectedClipboardBanner by remember { mutableStateOf<DiscoveryScanResult?>(null) }
+    var dismissedClipboardHash by rememberSaveable { mutableIntStateOf(0) }
 
     DisposableEffect(uiStore) {
         val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
@@ -129,10 +156,17 @@ internal fun SocialHome(
                 "liked_codes" -> likedCodes = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
                 "saved_codes" -> savedCodes = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
                 "seen_stories" -> seenStories = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
+                "auto_detect_clipboard" -> autoDetectClipboard = prefs.getBoolean(key, false)
             }
         }
         uiStore.registerOnSharedPreferenceChangeListener(observer)
         onDispose { uiStore.unregisterOnSharedPreferenceChangeListener(observer) }
+    }
+
+    fun setAutoDetectClipboardEnabled(enabled: Boolean) {
+        autoDetectClipboard = enabled
+        uiStore.edit().putBoolean("auto_detect_clipboard", enabled).apply()
+        if (!enabled) detectedClipboardBanner = null
     }
 
     fun toggleFollow(account: String) {
@@ -203,10 +237,30 @@ internal fun SocialHome(
     }
     var directLinkStatus by remember { mutableStateOf(checkDirectInstagramLinkStatus(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, autoDetectClipboard) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 directLinkStatus = checkDirectInstagramLinkStatus(context)
+                if (autoDetectClipboard) {
+                    scope.launch {
+                        val data = clipboard.getClipEntry()?.clipData
+                        val raw = buildString {
+                            if (data != null) {
+                                for (i in 0 until data.itemCount) {
+                                    append(data.getItemAt(i)?.coerceToText(context)?.toString().orEmpty())
+                                    append('\n')
+                                }
+                            }
+                        }.trim()
+                        val sig = raw.hashCode()
+                        if (raw.isNotBlank() && sig != dismissedClipboardHash) {
+                            val found = InstagramDiscoveryParser.extractAllFromFreeText(raw)
+                            if (!found.isEmpty) {
+                                detectedClipboardBanner = found
+                            }
+                        }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -231,6 +285,9 @@ internal fun SocialHome(
     var showDirectLinksSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var optionsPost by remember { mutableStateOf<Pair<Profile, FeedItem>?>(null) }
+    var discoveryLaunch by remember {
+        mutableStateOf<Triple<DiscoverySearchEngine, String, String?>?>(null)
+    }
 
     val homeListState = rememberLazyListState()
 
@@ -238,9 +295,22 @@ internal fun SocialHome(
         scope.launch {
             val data = clipboard.getClipEntry()?.clipData
             val raw = data?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+            val multi = InstagramDiscoveryParser.extractAllFromFreeText(raw?.toString().orEmpty(), defaultOwner = profile)
+            if (multi.media.size > 1) {
+                val count = library?.importDiscoveredMedia(multi.media, fallbackOwner = profile) ?: 0
+                pasteError = false
+                Toast.makeText(context, "Imported $count Reels/posts from clipboard", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
             val link = ExtractUrlFromTextUseCase()(raw)
-            pasteError = link == null || com.mustafashakir.peek.ui.navigation.socialDestination(link) == null
-            if (!pasteError && link != null) open(link)
+            val unwrapped = link?.let { InstagramDiscoveryParser.unwrapInstagramUrl(it) ?: it }
+            pasteError = unwrapped == null || com.mustafashakir.peek.ui.navigation.socialDestination(unwrapped) == null
+            if (!pasteError && unwrapped != null) {
+                if (multi.media.isNotEmpty()) {
+                    library?.importDiscoveredMedia(multi.media, fallbackOwner = profile)
+                }
+                open(unwrapped)
+            }
         }
     }
 
@@ -255,11 +325,24 @@ internal fun SocialHome(
         profile != null -> listOf(profile)
         else -> (follows.sorted() + PublicFeed.suggestions).distinct()
     }
-    var indexed by remember(profile) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
-    LaunchedEffect(names, likedCodes, savedCodes) {
-        val owners = profile?.let { setOf(it) } ?: follows
-        indexed = library?.cached(owners, if (profile == null) savedCodes + likedCodes else emptySet()).orEmpty()
+    val indexedOwnersFlow = remember(library) { library?.observeIndexedOwners() }
+    val indexedOwners by (indexedOwnersFlow?.collectAsStateWithLifecycle(initialValue = emptyList())
+        ?: remember { mutableStateOf(emptyList()) })
+    val activeScans by (library?.activeDesktopScans?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptySet()) })
+
+    val cachedOwners = remember(profile, names, indexedOwners) {
+        profile?.let { setOf(it.lowercase()) }
+            ?: (names + indexedOwners).map { it.lowercase() }.toSet()
     }
+    val cachedMarks = remember(profile, savedCodes, likedCodes) {
+        if (profile == null) savedCodes + likedCodes else emptySet()
+    }
+    val indexedFlow = remember(library, cachedOwners, cachedMarks) {
+        library?.observeCached(cachedOwners, cachedMarks)
+    }
+    val indexed by (indexedFlow?.collectAsStateWithLifecycle(initialValue = emptyList())
+        ?: remember { mutableStateOf(emptyList()) })
     val profiles = remember(names) { mutableStateMapOf<String, Profile>() }
     val stories = remember(names) { mutableStateMapOf<String, List<Story>>() }
     val failedStories = remember(names, generation) { mutableStateListOf<String>() }
@@ -377,6 +460,20 @@ internal fun SocialHome(
         names.flatMap { name -> effectiveStories[name].orEmpty().map { name to it } }
     }
 
+    // Full-screen Interactive Discovery Browser Overlay (renders directly in Activity window so WebView measures & hardware-accelerates cleanly)
+    discoveryLaunch?.let { (engine, seedQuery, ownerHint) ->
+        DiscoveryBrowserDialog(
+            initialQuery = seedQuery,
+            ownerHint = ownerHint,
+            initialEngine = engine,
+            follows = follows,
+            onDismiss = { discoveryLaunch = null },
+            onOpenInVista = open,
+            onToggleFollow = ::toggleFollow,
+        )
+        return
+    }
+
     // Full-screen Story Viewer Route
     if (storyOwner != null) {
         val storyOwnerReady = storyOwner in effectiveStories || storyOwner in stories
@@ -404,6 +501,9 @@ internal fun SocialHome(
     if (profile != null) {
         var profileReelsModal by remember(profile) { mutableStateOf<List<Pair<Profile, FeedItem>>?>(null) }
         val activeAccountReels = profileReelsModal
+        BackHandler(enabled = activeAccountReels != null) {
+            profileReelsModal = null
+        }
         if (activeAccountReels != null) {
             InstagramReelsScreen(
                 candidates = activeAccountReels,
@@ -438,12 +538,13 @@ internal fun SocialHome(
                 profilePosts = feed,
                 recentPosts = cached,
                 savedPosts = savedPosts,
-                allAccountNames = (follows.sorted() + PublicFeed.suggestions).distinct(),
+                allAccountNames = (follows.sorted() + PublicFeed.suggestions + indexedOwners).distinct(),
                 profiles = resolvedProfiles,
                 stories = effectiveStories,
                 follows = follows,
                 isRefreshing = isRefreshing,
                 isLoading = isLoadingProfiles,
+                isScanningDesktopWeb = profile.lowercase() in activeScans,
                 onBack = back,
                 onVideos = { onVideos(profile) },
                 onPublicPage = onPublicPage,
@@ -460,6 +561,15 @@ internal fun SocialHome(
                 onOpenLinkSettings = openLinkSettings,
                 directLinksEnabled = directLinksEnabled,
                 onWatchAccountReels = { accountReels -> profileReelsModal = accountReels },
+                onOpenDiscoveryBrowser = { engine ->
+                    discoveryLaunch = Triple(engine, profile, profile)
+                },
+                onCopyLink = ::copyLink,
+                onDownloadReelItem = { reelItem ->
+                    scope.launch {
+                        selectiveDownloader.downloadReel(reelItem)
+                    }
+                },
             )
         }
     } else {
@@ -518,6 +628,7 @@ internal fun SocialHome(
                     query = exploreQuery,
                     onQueryChange = { exploreQuery = it },
                     names = names,
+                    indexedOwners = indexedOwners,
                     profiles = resolvedProfiles,
                     feed = feed,
                     follows = follows,
@@ -527,6 +638,12 @@ internal fun SocialHome(
                     onOpenUrl = open,
                     onToggleFollow = ::toggleFollow,
                     onOpenLinkSettings = openLinkSettings,
+                    onOpenDiscoveryBrowser = { engine, q ->
+                        discoveryLaunch = Triple(engine, q, null)
+                    },
+                    onBatchPasteFromClipboard = ::pasteFromClipboard,
+                    autoDetectClipboard = autoDetectClipboard,
+                    onToggleAutoDetectClipboard = ::setAutoDetectClipboardEnabled,
                 )
 
                 InstaTab.REELS -> InstagramReelsScreen(
@@ -560,7 +677,7 @@ internal fun SocialHome(
                     profilePosts = feed,
                     recentPosts = cached,
                     savedPosts = savedPosts,
-                    allAccountNames = names,
+                    allAccountNames = (names + indexedOwners).distinct(),
                     profiles = resolvedProfiles,
                     stories = effectiveStories,
                     follows = follows,
@@ -584,6 +701,95 @@ internal fun SocialHome(
                     directLinksEnabled = directLinksEnabled,
                 )
             }
+
+            // Smart Clipboard Auto-Detected Floating Banner (when opted in)
+            detectedClipboardBanner?.let { bannerData ->
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 56.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val summaryText = when {
+                        bannerData.media.size > 1 -> "Copied ${bannerData.media.size} Instagram Reel/post links"
+                        bannerData.media.size == 1 -> "Copied link: ${bannerData.media.first().code}"
+                        bannerData.accounts.isNotEmpty() -> "Copied @${bannerData.accounts.first().username}"
+                        else -> "Copied Instagram link"
+                    }
+                    Text(
+                        text = summaryText,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.accentBlue)
+                            .clickable(role = Role.Button) {
+                                scope.launch {
+                                    val raw = clipboard.getClipEntry()?.clipData
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                        .orEmpty()
+                                    dismissedClipboardHash = raw.trim().hashCode()
+                                }
+                                detectedClipboardBanner = null
+                                if (bannerData.media.isNotEmpty()) {
+                                    val imported = library?.importDiscoveredMedia(bannerData.media) ?: 0
+                                    if (bannerData.media.size == 1) {
+                                        open(bannerData.media.first().canonicalUrl)
+                                    } else {
+                                        Toast.makeText(context, "Imported $imported links into Vista", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else if (bannerData.accounts.isNotEmpty()) {
+                                    open("https://www.instagram.com/${bannerData.accounts.first().username}/")
+                                }
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = if (bannerData.media.size > 1) "Import All" else "Open",
+                            color = colors.onAccentBlue,
+                            style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceVariant)
+                            .clickable(role = Role.Button) {
+                                scope.launch {
+                                    val raw = clipboard.getClipEntry()?.clipData
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                        .orEmpty()
+                                    dismissedClipboardHash = raw.trim().hashCode()
+                                }
+                                detectedClipboardBanner = null
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Dismiss",
+                            color = colors.textSecondary,
+                            style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
+                        )
+                    }
+                }
+            }
         }
 
         InstagramBottomNavBar(
@@ -605,10 +811,18 @@ internal fun SocialHome(
     if (showPeekSheet) {
         PeekLinkBottomSheet(
             recents = recents,
-            suggestions = names,
+            suggestions = (names + indexedOwners).distinct(),
             onDismiss = { showPeekSheet = false },
             onPasteFromClipboard = ::pasteFromClipboard,
             onOpenUrl = open,
+            onOpenDiscoveryBrowser = { seed ->
+                val defaultEngine = if (profile != null && seed.isBlank()) {
+                    DiscoverySearchEngine.IG_DESKTOP
+                } else {
+                    DiscoverySearchEngine.GOOGLE_REELS
+                }
+                discoveryLaunch = Triple(defaultEngine, seed, profile)
+            },
         )
     }
 

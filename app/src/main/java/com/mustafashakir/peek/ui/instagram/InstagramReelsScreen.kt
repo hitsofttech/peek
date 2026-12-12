@@ -85,6 +85,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView as Media3PlayerView
 import coil3.compose.AsyncImage
 import com.mustafashakir.peek.R
+import com.mustafashakir.peek.data.instagram.AndroidInstagramPageLoader
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.InstagramDirectPageLoader
 import com.mustafashakir.peek.data.instagram.Profile
@@ -373,10 +374,14 @@ private fun ReelPage(
     onShare: () -> Unit,
     onMore: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val library = (context.applicationContext as? PeekApplication)?.library
     val scope = rememberCoroutineScope()
     var comments by remember(post.code) { mutableStateOf(false) }
     if (comments) InstagramCommentsSheet(post.url, darkSurface = true) { comments = false }
     var videoUrl by remember(post.url, post.video) { mutableStateOf(post.video) }
+    var displayImage by remember(post.url, post.image) { mutableStateOf(post.image) }
+    var displayCaption by remember(post.url, post.caption) { mutableStateOf(post.caption) }
     var userStartedPlayback by remember(post.code, active) { mutableStateOf(false) }
     val shouldStream = active && (autoPlayEnabled || userStartedPlayback)
     var isMuted by remember { mutableStateOf(false) }
@@ -388,13 +393,45 @@ private fun ReelPage(
 
     LaunchedEffect(shouldStream, post.url) {
         if (shouldStream && videoUrl.isBlank()) {
-            try {
-                videoUrl = InstagramDirectPageLoader()
-                    .resolve(post.url).videoVersions.firstOrNull()?.url.orEmpty()
+            val resolved = try {
+                InstagramDirectPageLoader().resolve(post.url)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep preview image and full viewer available.
+                try {
+                    AndroidInstagramPageLoader(context).resolve(post.url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (resolved != null) {
+                val streamUrl = resolved.videoVersions.firstOrNull()?.url.orEmpty()
+                val thumbUrl = resolved.imageVersions?.candidates?.firstOrNull()?.url.orEmpty()
+                val textCaption = resolved.caption?.text.orEmpty()
+                if (streamUrl.isNotBlank()) videoUrl = streamUrl
+                if (displayImage.isBlank() && thumbUrl.isNotBlank()) displayImage = thumbUrl
+                if (displayCaption.isBlank() && textCaption.isNotBlank()) displayCaption = textCaption
+
+                val realOwner = resolved.owner.username
+                    .takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                    ?.lowercase()
+                    ?: author.name
+                val realAvatar = resolved.owner.profile_pic_url.orEmpty().ifBlank { author.avatar }
+                if (streamUrl.isNotBlank() || thumbUrl.isNotBlank()) {
+                    library?.index(
+                        listOf(
+                            Profile(realOwner, realAvatar, emptyList(), resolved.owner.pk, true) to
+                                post.copy(
+                                    image = displayImage,
+                                    caption = displayCaption,
+                                    reel = true,
+                                    video = videoUrl,
+                                ),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -435,11 +472,11 @@ private fun ReelPage(
             },
     ) {
         ReelMediaSurface(
-            image = post.image,
+            image = displayImage,
             video = videoUrl,
             owner = author.name,
             url = post.url,
-            title = post.caption,
+            title = displayCaption,
             active = shouldStream,
             muted = isMuted,
             modifier = Modifier.fillMaxSize(),

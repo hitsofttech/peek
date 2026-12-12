@@ -84,4 +84,39 @@ class VistaLibraryTest {
         assertNull(socialDestination("https://evil.invalid@www.facebook.com/NASA/"))
         assertNull(socialDestination("http://facebook.com/NASA/"))
     }
+
+    @Test fun timelineParserIncludesClipsConnectionAndLibraryImportsDiscoveredReels() = runBlocking {
+        val userJson = JSONObject("""{
+            "username":"creator","id":"99",
+            "edge_owner_to_timeline_media":{"edges":[{"node":{"shortcode":"PhotoPost1","is_video":false,"display_url":"https://cdn.example.invalid/p1.jpg"}}]},
+            "xdt_api__v1__clips__user__connection_v2":{"edges":[{"node":{"media":{"code":"ClipReel2","product_type":"clips","display_url":"https://cdn.example.invalid/r2.jpg"}}}]}
+        }""")
+        val parsed = requireNotNull(userJson.timeline("creator")).first
+        assertEquals(listOf("PhotoPost1", "ClipReel2"), parsed.items.map { it.code })
+        assertFalse(parsed.items[0].reel)
+        assertTrue(parsed.items[1].reel)
+
+        val library = VideoLibrary(ApplicationProvider.getApplicationContext<Context>(), null)
+        try {
+            val count = library.importDiscoveredMedia(
+                listOf(
+                    DiscoveredMediaLink(
+                        code = "DiscoveredReel1",
+                        canonicalUrl = "https://www.instagram.com/reel/DiscoveredReel1/",
+                        ownerHint = "nasa",
+                        isReel = true,
+                        title = "Artemis launch",
+                        thumbnailUrl = "https://cdn.example.invalid/artemis.jpg",
+                    ),
+                ),
+            )
+            assertEquals(1, count)
+            val cached = library.cached(setOf("nasa"), emptySet())
+            assertEquals(1, cached.size)
+            assertEquals("DiscoveredReel1", cached.single().second.code)
+            assertTrue(cached.single().second.reel)
+        } finally {
+            library.close()
+        }
+    }
 }
