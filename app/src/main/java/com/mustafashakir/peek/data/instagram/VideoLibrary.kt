@@ -21,7 +21,7 @@ internal data class VideoRecord(
 )
 
 /** Permanent post links outlive signed media URLs. Playback events are separate from discovery. */
-internal class VideoLibrary(context: Context, database: String? = "vista.db") : SQLiteOpenHelper(context, database, null, 2) {
+internal class VideoLibrary(context: Context, database: String? = "vista.db") : SQLiteOpenHelper(context, database, null, 3) {
     private val appContext = context.applicationContext
     private val desktopWebLoader by lazy { DesktopWebProfileLoader(appContext) }
     private val io = Dispatchers.IO.limitedParallelism(1)
@@ -128,15 +128,18 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
 
     suspend fun rankingHistory(): List<ReelRanking.History> = withContext(io) {
         readableDatabase.rawQuery(
-            """SELECT owner, url, max(watched) FROM watches WHERE url NOT LIKE '%/stories/%'
-               GROUP BY url ORDER BY 3 DESC""", null,
+            """SELECT owner, url, watched, title, played_ms, finished FROM watches
+               WHERE url NOT LIKE '%/stories/%' ORDER BY watched DESC, id DESC LIMIT 500""", null,
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    val code = cursor.getString(1).substringBefore('?').trimEnd('/').substringAfterLast('/')
-                    add(ReelRanking.History(cursor.getString(0).lowercase(), code, cursor.getLong(2)))
+                    val url = cursor.getString(1)
+                    val code = url.substringBefore('?').trimEnd('/').substringAfterLast('/') +
+                        url.substringAfter("?img_index=", "").toIntOrNull()?.let { "_slide_$it" }.orEmpty()
+                    add(ReelRanking.History(cursor.getString(0).lowercase(), code, cursor.getLong(2),
+                        cursor.getString(3).orEmpty(), cursor.getLong(4), cursor.getInt(5) == 1, url))
                 }
-            }.distinctBy { it.code }
+            }
         }
     }
 
@@ -150,6 +153,13 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
             url TEXT NOT NULL, title TEXT, image TEXT, watched INTEGER NOT NULL)""")
         db.execSQL("CREATE INDEX watch_time ON watches(watched DESC)")
         addCarouselTable(db)
+        addPlaybackFields(db)
+    }
+
+    private fun addPlaybackFields(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE media ADD COLUMN posted INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE watches ADD COLUMN played_ms INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("ALTER TABLE watches ADD COLUMN finished INTEGER NOT NULL DEFAULT 0")
     }
 
     private fun addCarouselTable(db: SQLiteDatabase) {
@@ -162,6 +172,7 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) addCarouselTable(db)
+        if (oldVersion < 3) addPlaybackFields(db)
     }
 
     private fun write(operation: (SQLiteDatabase) -> Unit) {
@@ -198,7 +209,19 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
                     put("reel", if (post.reel || post.video.isNotBlank()) 1 else 0)
                     put("discovered", now)
                 }
-                db.insertWithOnConflict("media", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                if (post.postedAtSeconds > 0) values.put("posted", post.postedAtSeconds)
+                if (db.insertWithOnConflict("media", null, values, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
+                    // A thin discovery link must not overwrite a working stream or publication date.
+                    if (post.video.isBlank()) values.remove("video")
+                    if (post.image.isBlank()) values.remove("image")
+                    if (post.caption.isBlank()) values.remove("title")
+                    if (author.avatar.isBlank()) values.remove("avatar")
+                    if (post.video.isBlank() && !post.reel) {
+                        values.remove("reel")
+                        values.remove("url")
+                    }
+                    db.update("media", values, "owner=? AND code=?", arrayOf(author.name, post.code))
+                }
                 for (child in post.children) {
                     val childValues = ContentValues().apply {
                         put("owner", author.name.lowercase())
@@ -214,8 +237,8 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
         }
     }
 
-    fun watched(owner: String, url: String, title: String, image: String) {
-        if (url.isBlank()) return
+    fun watched(owner: String, url: String, title: String, image: String): Long {
+        if (url.isBlank()) return 0L
         val now = System.currentTimeMillis()
         write { db ->
             db.insertOrThrow("watches", null, ContentValues().apply {
@@ -226,13 +249,24 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
                 put("watched", now)
             })
         }
+        return now
+    }
+
+    fun finishPlayback(url: String, started: Long, played: Long, complete: Boolean) {
+        if (started <= 0) return
+        write { db ->
+            db.update("watches", ContentValues().apply {
+                put("played_ms", played.coerceAtLeast(0))
+                put("finished", if (complete) 1 else 0)
+            }, "url=? AND watched=?", arrayOf(url, started.toString()))
+        }
     }
 
     suspend fun cached(owners: Set<String>, marks: Set<String>): List<Pair<Profile, FeedItem>> = withContext(io) {
         val normalizedOwners = owners.map { it.lowercase() }.toSet()
         if (normalizedOwners.isEmpty() && marks.isEmpty()) return@withContext emptyList()
         readableDatabase.rawQuery(
-            "SELECT owner, avatar, code, image, title, reel, video FROM media ORDER BY discovered DESC, rowid ASC",
+            "SELECT owner, avatar, code, image, title, reel, video, posted, url FROM media ORDER BY discovered DESC, rowid ASC",
             null,
         ).use { cursor ->
             buildList {
@@ -247,6 +281,8 @@ internal class VideoLibrary(context: Context, database: String? = "vista.db") : 
                         caption = cursor.getString(4).orEmpty(),
                         reel = cursor.getInt(5) == 1,
                         video = cursor.getString(6).orEmpty(),
+                        postedAtSeconds = cursor.getLong(7),
+                        linkOverride = cursor.getString(8).orEmpty(),
                     )
                     add(author to item)
                 }

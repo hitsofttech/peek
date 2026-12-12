@@ -871,11 +871,13 @@ internal fun SettingsBottomSheet(
     onRefreshAll: () -> Unit,
     onClearLocalMarks: () -> Unit,
     onOpenLinkSettings: (() -> Unit)?,
+    onOpenService: ((com.mustafashakir.peek.ui.settings.SettingsSection) -> Unit)? = null,
 ) {
     val colors = LocalInstagramColors.current
     val currentTheme = LocalThemeMode.current
     val setTheme = LocalSetThemeMode.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var fallbackService by remember { mutableStateOf<com.mustafashakir.peek.ui.settings.SettingsSection?>(null) }
     var showPrivacyDetails by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -898,6 +900,24 @@ internal fun SettingsBottomSheet(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             )
 
+            SheetMenuRow(Icons.Rounded.Refresh, "App updates",
+                subtitle = "GitHub releases · Check for a newer version") {
+                if (onOpenService != null) {
+                    onDismiss()
+                    onOpenService(com.mustafashakir.peek.ui.settings.SettingsSection.GITHUB)
+                } else {
+                    fallbackService = com.mustafashakir.peek.ui.settings.SettingsSection.GITHUB
+                }
+            }
+            SheetMenuRow(Icons.Rounded.Shield, "Recommendations",
+                subtitle = "Your topics, background refresh and desktop search") {
+                if (onOpenService != null) {
+                    onDismiss()
+                    onOpenService(com.mustafashakir.peek.ui.settings.SettingsSection.RECOMMENDATIONS)
+                } else {
+                    fallbackService = com.mustafashakir.peek.ui.settings.SettingsSection.RECOMMENDATIONS
+                }
+            }
             // Appearance Segmented Control (System / Light / Dark)
             Text(
                 text = "Theme",
@@ -1020,7 +1040,7 @@ internal fun SettingsBottomSheet(
             // Auto-play & Wi-Fi Toggles
             SettingsToggleRow(
                 title = "Auto-play Reels on scroll",
-                subtitle = "Turn off to show thumbnails only until you tap play (saves data & reduces CDN requests)",
+                subtitle = "Play the visible video and move to the next when it ends. Turn off to tap to play.",
                 checked = mediaPolicy.autoPlayReels,
                 onCheckedChange = { onUpdateMediaPolicy(mediaPolicy.copy(autoPlayReels = it)) },
             )
@@ -1061,7 +1081,7 @@ internal fun SettingsBottomSheet(
                             style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                         )
                         Text(
-                            text = "No login cookies or account credentials · Local actions stay on device",
+                            text = "Signed-out media requests and optional search",
                             color = colors.textSecondary,
                             style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
                         )
@@ -1080,7 +1100,7 @@ internal fun SettingsBottomSheet(
                     Text(
                         text = "• Sent on public lookups: target username/post URL, IP address, standard HTTPS headers (User-Agent, X-IG-App-ID, random LSD token). No cookies, no Meta login, no device ID.\n" +
                             "• Sent when opening Public WebView pages: standard Chromium browser headers & Meta web scripts (third-party cookies disabled).\n" +
-                            "• Never leaves this device: Follows, Likes, Comment hearts, Bookmarks, Watch history, Video links, and Download preferences.",
+                            "• Likes, saves and watch history stay local. Desktop searches can send followed handles, topics or trends to your selected site. The optional GitHub token goes only to GitHub.",
                         color = colors.textSecondary,
                         style = TextStyle(fontFamily = Inter, fontSize = 11.8.sp, lineHeight = 16.5.sp),
                     )
@@ -1131,6 +1151,9 @@ internal fun SettingsBottomSheet(
                 )
             }
         }
+    }
+    fallbackService?.let { selected ->
+        com.mustafashakir.peek.ui.settings.ServiceSettings(selected) { fallbackService = null }
     }
 }
 

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import com.mustafashakir.peek.data.media.DownloadMediaType
 import com.mustafashakir.peek.data.media.MediaDownloadPolicy
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,10 +118,6 @@ internal fun InstagramStoryViewer(
                 val pager = rememberPagerState(initialPage = start) { storyList.size }
                 val scope = rememberCoroutineScope()
 
-                LaunchedEffect(pager.settledPage) {
-                    storyList.getOrNull(pager.settledPage)?.let { (owner, item) -> onMarkSeen("$owner/${item.id}") }
-                }
-
                 HorizontalPager(
                     state = pager,
                     key = { "${storyList[it].first}/${storyList[it].second.id}" },
@@ -135,20 +133,24 @@ internal fun InstagramStoryViewer(
                     var storyLiked by remember(item.id) { mutableStateOf(prefs.getBoolean(likeKey, false)) }
                     var downloadingStory by remember(item.id) { mutableStateOf(false) }
                     var downloadedStory by remember(item.id) { mutableStateOf(false) }
-                    var progress by remember(item.id) {
-                        androidx.compose.runtime.mutableFloatStateOf(
-                            if (item.video.isBlank() && item.image.isBlank()) 1f else 0f,
-                        )
-                    }
-                    var photoReady by remember(item.id) { mutableStateOf(false) }
+                    val active = i == pager.settledPage
+                    val permalink = item.permalink(name)
+                    val source = rememberVideoSource(permalink, item.video, active && item.isVideo, item, profiles[name]?.id)
+                    val posted = source.media?.takenAt?.takeIf { it > 0 }
+                        ?: source.refreshedStory?.postedAtSeconds?.takeIf { it > 0 } ?: item.postedAtSeconds
+                    var progress by remember(item.id, active, source.generation) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                    var paused by remember(item.id, active) { mutableStateOf(false) }
+                    var photoReady by remember(item.id, item.image) { mutableStateOf(false) }
+                    var photoFailed by remember(item.id, item.image) { mutableStateOf(false) }
+                    var photoAttempt by remember(item.id, item.image) { mutableStateOf(0) }
                     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-                    LaunchedEffect(i == pager.settledPage, photoReady, item.id) {
-                        if (i != pager.settledPage || !photoReady) return@LaunchedEffect
-                        progress = 0f
+                    LaunchedEffect(active, photoReady, item.id) {
+                        if (!active || !photoReady || item.isVideo) return@LaunchedEffect
+                        onMarkSeen("$name/${item.id}")
                         while (progress < 1f) {
                             kotlinx.coroutines.delay(50)
                             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                                !pager.isScrollInProgress) progress = (progress + 0.01f).coerceAtMost(1f)
+                                !paused && !pager.isScrollInProgress) progress = (progress + 0.01f).coerceAtMost(1f)
                         }
                         if (i < pager.pageCount - 1) pager.animateScrollToPage(i + 1) else onBack()
                     }
@@ -157,7 +159,7 @@ internal fun InstagramStoryViewer(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black)
-                            .pointerInput(i, storyList.size) {
+                            .pointerInput(i, storyList.size, active, item.id) {
                                 detectTapGestures { offset ->
                                     if (offset.x < size.width * 0.28f && i > 0) {
                                         scope.launch { pager.animateScrollToPage(i - 1) }
@@ -167,17 +169,19 @@ internal fun InstagramStoryViewer(
                                         } else {
                                             onBack()
                                         }
+                                    } else {
+                                        paused = !paused
                                     }
                                 }
                             },
                     ) {
-                        if (item.video.isNotBlank()) {
+                        if (item.isVideo) {
                             ReelMediaSurface(
-                                image = item.image,
-                                video = item.video,
+                                image = source.refreshedStory?.image ?: item.image,
+                                video = source.video,
                                 owner = name,
-                                url = "https://www.instagram.com/stories/$name/${item.id}/",
-                                title = "Story",
+                                url = permalink,
+                                title = item.caption.ifBlank { if (item.isHighlight) "Public post" else "Story" },
                                 onProgress = { progress = it },
                                 onEnd = {
                                     if (i == pager.settledPage && !pager.isScrollInProgress) {
@@ -185,19 +189,34 @@ internal fun InstagramStoryViewer(
                                         else onBack()
                                     }
                                 },
-                                active = i == pager.settledPage,
+                                onFailure = source::onPlaybackError,
+                                onFirstFrame = { if (active) onMarkSeen("$name/${item.id}") },
+                                active = active,
+                                paused = paused || pager.isScrollInProgress,
                                 muted = false,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (active) VideoStatus(source, Modifier.align(Alignment.Center))
                         } else {
-                            AsyncImage(
-                                model = item.image,
-                                contentDescription = "Story by $name",
-                                onSuccess = { photoReady = true },
-                                onError = { progress = 1f },
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit,
-                            )
+                            key(photoAttempt) {
+                                AsyncImage(
+                                    model = item.image,
+                                    contentDescription = "Story by $name",
+                                    onSuccess = { photoReady = true },
+                                    onError = { photoFailed = true },
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            }
+                            if (photoFailed) {
+                                Text("Image unavailable · Retry", color = Color.White,
+                                    modifier = Modifier.align(Alignment.Center).clickable(role = Role.Button) {
+                                        photoFailed = false
+                                        photoAttempt++
+                                    }.padding(16.dp))
+                            } else if (!photoReady) {
+                                CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = Color.White)
+                            }
                         }
 
                         // Top Scrim + Progress Segments + Story Header
@@ -289,13 +308,20 @@ internal fun InstagramStoryViewer(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                                         ) {
                                             Text(
-                                                text = "Public highlight",
+                                                text = "Public post",
                                                 color = Color.White,
                                                 style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                                             )
                                         }
                                     }
                                 }
+                                Icon(
+                                    if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = if (paused) "Resume story" else "Pause story",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(38.dp).clip(CircleShape)
+                                        .clickable(role = Role.Button) { paused = !paused }.padding(8.dp),
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(38.dp)
@@ -312,6 +338,8 @@ internal fun InstagramStoryViewer(
                                     )
                                 }
                             }
+                            Text(postedTime(posted), color = Color.White, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 6.dp))
                         }
 
                         // Bottom Caption (when public highlight has text) + Instagram Story Action Bar
@@ -377,13 +405,14 @@ internal fun InstagramStoryViewer(
                                         .size(36.dp)
                                         .clip(CircleShape)
                                         .clickable(
-                                            enabled = !downloadingStory,
+                                            enabled = !downloadingStory && (!item.isVideo || source.video.isNotBlank()),
                                             role = Role.Button,
                                             onClick = {
                                                 downloadingStory = true
                                                 scope.launch {
                                                     try {
-                                                        if (onDownloadStory(name, item)) downloadedStory = true
+                                                        val selected = source.refreshedStory ?: item.copy(video = source.video)
+                                                        if (onDownloadStory(name, selected)) downloadedStory = true
                                                     } finally {
                                                         downloadingStory = false
                                                     }
@@ -419,7 +448,7 @@ internal fun InstagramStoryViewer(
                                     .clip(CircleShape)
                                     .clickable(
                                         role = Role.Button,
-                                        onClick = { onShareUrl("https://www.instagram.com/stories/$name/${item.id}/") },
+                                        onClick = { onShareUrl(permalink) },
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {

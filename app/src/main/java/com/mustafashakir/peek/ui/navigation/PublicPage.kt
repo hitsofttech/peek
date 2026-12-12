@@ -233,11 +233,7 @@ internal fun PublicPage(
                             settings.domStorageEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            settings.userAgentString = if (isShareRedirect) {
-                                settings.userAgentString.replace("; wv)", ")")
-                            } else {
-                                DesktopWebProfileLoader.DESKTOP_CHROME_USER_AGENT
-                            }
+                            com.mustafashakir.peek.data.discovery.DesktopSearch.configure(this)
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             webViewClient = object : WebViewClient() {

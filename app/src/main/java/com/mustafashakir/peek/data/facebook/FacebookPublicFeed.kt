@@ -6,6 +6,11 @@ import com.mustafashakir.peek.data.instagram.FeaturedReels
 import com.mustafashakir.peek.data.instagram.PublishedFeed
 import java.io.IOException
 import java.net.URI
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,6 +50,7 @@ internal data class FacebookPublicPageProfile(
     val requiresLoginOnWeb: Boolean = false,
 )
 
+@kotlinx.serialization.Serializable
 internal data class FacebookPublicPost(
     val id: String,
     val pageHandle: String,
@@ -59,7 +65,14 @@ internal data class FacebookPublicPost(
     val permalink: String,
     val facebookPageUrl: String,
     val sourceBadge: String,
-)
+    val publishedSeconds: Long = 0L,
+) {
+    val publicationTime: String
+        get() = if (publishedSeconds > 0L) {
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(publishedSeconds))
+        } else "Publication time unavailable"
+}
 
 internal data class FacebookPublicMetadata(
     val title: String,
@@ -67,6 +80,11 @@ internal data class FacebookPublicMetadata(
     val imageUrl: String,
     val canonicalUrl: String,
     val requiresLogin: Boolean,
+    val videoUrl: String = "",
+    val publishedSeconds: Long = 0L,
+    val hasPostMetadata: Boolean = false,
+    val loginPrompt: Boolean = false,
+    val postLinks: List<String> = emptyList(),
 )
 
 internal data class FacebookStarterSpec(
@@ -150,9 +168,10 @@ internal object FacebookPublicFeed {
         val first = segments.first()
         return when (first.lowercase()) {
             "pages" -> segments.getOrNull(1)
-            "profile.php", "watch", "reel", "reels", "share", "groups", "login" -> null
+            "profile.php", "watch", "reel", "reels", "share", "groups", "login", "videos",
+            "permalink.php", "story.php", "photo.php", "photo", "video.php", "posts" -> null
             else -> first
-        }
+        }?.takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")) }
     }
 
     fun starterProfile(handle: String): FacebookPublicPageProfile {
@@ -204,30 +223,42 @@ internal object FacebookPublicFeed {
                 coverUrl = base.coverUrl.ifBlank { if (!meta.requiresLogin) meta.imageUrl else "" },
                 pageUrl = meta.canonicalUrl.takeIf(::isFacebookPage) ?: targetUrl,
                 liveMetadataFetched = !meta.requiresLogin && (usableTitle != null || usableDesc != null),
-                requiresLoginOnWeb = meta.requiresLogin,
+                requiresLoginOnWeb = meta.loginPrompt,
                 sourceNote = when {
                     !meta.requiresLogin && usableTitle != null -> "Live public Open Graph from facebook.com"
-                    meta.requiresLogin -> "Facebook requires sign-in on web · Showing available public feeds"
+                    meta.loginPrompt -> "Facebook requires sign-in on web · Showing available public feeds"
+                    meta.requiresLogin -> "Facebook page unavailable · Showing available public feeds"
                     else -> base.sourceNote
                 },
             )
         }
     }
 
+    private val pageClient = client.newBuilder().followRedirects(false).build()
+
     suspend fun fetchFacebookPageMetadata(url: String): FacebookPublicMetadata? = withContext(Dispatchers.IO) {
         if (!isFacebookPage(url)) return@withContext null
-        val request = Request.Builder()
+        var request = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
         try {
-            client.newCall(request).execute().use { response ->
-                val finalUrl = response.request.url.toString()
-                val html = response.body?.string().orEmpty().take(180_000)
-                parseFacebookOpenGraphHtml(html = html, finalUrl = finalUrl, statusCode = response.code)
+            repeat(5) {
+                pageClient.newCall(request).execute().use { response ->
+                    if (response.isRedirect) {
+                        val target = response.header("Location")?.let { request.url.resolve(it) }
+                            ?: return@withContext null
+                        if (!isFacebookPage(target.toString())) return@withContext null
+                        request = request.newBuilder().url(target).build()
+                    } else {
+                        val html = response.peekBody(700_000L).string()
+                        return@withContext parseFacebookOpenGraphHtml(html, request.url.toString(), response.code)
+                    }
+                }
             }
+            null
         } catch (_: IOException) {
             null
         }
@@ -245,7 +276,7 @@ internal object FacebookPublicFeed {
             ?: extractMetaContent(html, "description")
             ?: ""
         val ogImage = extractMetaContent(html, "og:image").orEmpty()
-        val ogUrl = extractMetaContent(html, "og:url").orEmpty().ifBlank { finalUrl }
+        val ogUrl = decodeHtmlEntities(extractMetaContent(html, "og:url").orEmpty()).ifBlank { finalUrl }
         val (ldTitle, ldDesc, ldImage) = extractJsonLdSummary(html)
 
         val resolvedTitle = decodeHtmlEntities(ogTitle.ifBlank { ldTitle }).trim()
@@ -268,10 +299,18 @@ internal object FacebookPublicFeed {
             lowerTitle.contains("unsupported browser") ||
             lowerTitle.contains("security check") ||
             lowerTitle.contains("temporarily blocked")
-        val requiresLogin = statusCode >= 400 ||
-            lowerUrl.contains("/login") ||
-            lowerUrl.contains("/checkpoint") ||
-            isErrorOrGateTitle
+        val loginPrompt = statusCode == 401 || lowerUrl.contains("/login") ||
+            lowerUrl.contains("/checkpoint") || lowerTitle.contains("log in") ||
+            lowerTitle.contains("login") || lowerTitle.contains("sign up")
+        val requiresLogin = statusCode >= 400 || loginPrompt || isErrorOrGateTitle
+
+        val video = listOf("og:video:secure_url", "og:video:url", "og:video")
+            .mapNotNull { extractMetaContent(html, it)?.let(::decodeHtmlEntities) }
+            .firstOrNull { isPlayableVideo(it, extractMetaContent(html, "og:video:type")) }.orEmpty()
+        val published = extractMetaContent(html, "article:published_time")
+            ?: extractMetaContent(html, "video:release_date")
+            ?: extractMetaContent(html, "og:published_time")
+        val eligible = !requiresLogin && statusCode in 200..299 && isFacebookPage(finalUrl) && isFacebookPage(ogUrl)
 
         return FacebookPublicMetadata(
             title = if (requiresLogin) "" else resolvedTitle,
@@ -279,7 +318,88 @@ internal object FacebookPublicFeed {
             imageUrl = if (requiresLogin) "" else resolvedImage,
             canonicalUrl = ogUrl,
             requiresLogin = requiresLogin,
+            loginPrompt = loginPrompt,
+            hasPostMetadata = eligible && !extractMetaContent(html, "og:title").isNullOrBlank() &&
+                (!extractMetaContent(html, "og:description").isNullOrBlank() || ogImage.isNotBlank() || video.isNotBlank()),
+            videoUrl = if (eligible) video else "",
+            publishedSeconds = publishedSeconds(published.orEmpty()),
+            postLinks = if (eligible && !isPostUrl(finalUrl)) pagePostLinks(html, finalUrl) else emptyList(),
         )
+    }
+
+    private fun publishedSeconds(value: String): Long {
+        val raw = value.trim()
+        raw.toLongOrNull()?.takeIf { it in 1L..253402300799L }?.let { return it }
+        return runCatching { Instant.parse(raw).epochSecond }.getOrNull()
+            ?: runCatching { ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() }
+                .getOrDefault(0L)
+    }
+
+    private fun isPlayableVideo(value: String, type: String?): Boolean {
+        val uri = runCatching { URI(value) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme == "https" && uri.userInfo == null && uri.port in setOf(-1, 443) &&
+            (host.endsWith(".fbcdn.net") || host.endsWith(".facebook.com") || host == "facebook.com") &&
+            (uri.path.endsWith(".mp4", true) || uri.path.endsWith(".webm", true) ||
+                type in setOf("video/mp4", "video/webm"))
+    }
+
+    internal fun isPostUrl(url: String): Boolean {
+        if (!isFacebookPage(url)) return false
+        val uri = URI(url)
+        val path = uri.path.trim('/').lowercase()
+        return Regex("""(?:[^/]+/)?(?:posts|videos|reel|reels|share/[rvp])/[a-z0-9._-]+(?:/[0-9]+)?""").matches(path) ||
+            (path in setOf("watch", "video.php", "story.php", "permalink.php", "photo", "photo.php") &&
+                Regex("""(?:^|&)(?:v|story_fbid|fbid)=[a-zA-Z0-9]+(?:&|$)""").containsMatchIn(uri.query.orEmpty()))
+    }
+
+    private fun pagePostLinks(html: String, pageUrl: String): List<String> {
+        val handle = extractHandle(pageUrl) ?: return emptyList()
+        val base = URI(pageUrl)
+        return Regex("""<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(html).mapNotNull { match ->
+                val target = decodeHtmlEntities(match.groupValues[1])
+                runCatching { base.resolve(target).toString() }.getOrNull()
+            }.filter { isPostUrl(it) && handle.equals(extractHandle(it), true) }
+            .distinctBy { URI(it).path }.take(4).toList()
+    }
+
+    internal suspend fun discoverPost(url: String): FacebookPublicPost? {
+        if (!isFacebookPage(url)) return null
+        val meta = fetchFacebookPageMetadata(url) ?: return null
+        val link = meta.canonicalUrl
+        if (!meta.hasPostMetadata || !isPostUrl(link)) return null
+        val title = meta.title.removeSuffix(" | Facebook").trim()
+        val image = meta.imageUrl.takeIf { it.startsWith("https://") }.orEmpty()
+        if (title.isBlank() || (meta.description.isBlank() && image.isBlank() && meta.videoUrl.isBlank())) return null
+        val handle = extractHandle(link) ?: extractHandle(url).orEmpty()
+        val uri = URI(link)
+        val stableId = uri.path.trim('/') + uri.query.orEmpty().split('&')
+            .filter { it.substringBefore('=') in setOf("v", "story_fbid", "fbid", "id") }
+            .sorted().joinToString("&", prefix = "?")
+        return FacebookPublicPost(
+            id = "fb_post_" + stableId.trimEnd('?'),
+            pageHandle = handle,
+            pageName = handle.ifBlank { title },
+            pageAvatarUrl = "",
+            verified = false,
+            publishedLabel = "",
+            title = title,
+            body = meta.description.ifBlank { title },
+            imageUrl = image,
+            videoUrl = meta.videoUrl,
+            permalink = link,
+            facebookPageUrl = if (handle.isBlank()) link else "https://www.facebook.com/$handle/",
+            sourceBadge = "facebook.com",
+            publishedSeconds = meta.publishedSeconds,
+        )
+    }
+
+    suspend fun loadPagePosts(handle: String): List<FacebookPublicPost> = coroutineScope {
+        val url = publicPageUrl(handle) ?: return@coroutineScope emptyList()
+        val metadata = fetchFacebookPageMetadata(url) ?: return@coroutineScope emptyList()
+        metadata.postLinks.map { link -> async { discoverPost(link) } }.awaitAll().filterNotNull()
+            .filter { handle.equals(it.pageHandle, true) }.distinctBy { it.id }
     }
 
     suspend fun loadPublicFeed(handles: List<String>): Pair<List<FacebookPublicPageProfile>, List<FacebookPublicPost>> =
@@ -322,6 +442,28 @@ internal object FacebookPublicFeed {
             }
         }
 
+    fun licensedVideos(): List<FacebookPublicPost> {
+        val spec = starterPages.first { it.handle == "wikipedia" }
+        return FeaturedReels.entries.map { (creator, item) ->
+            FacebookPublicPost(
+                id = "wiki_vid_${item.code}",
+                pageHandle = spec.handle,
+                pageName = spec.displayName,
+                pageAvatarUrl = spec.avatarUrl,
+                verified = spec.verified,
+                publishedLabel = "",
+                publishedSeconds = item.postedAtSeconds,
+                title = "@${creator.name} · Wikimedia Commons",
+                body = item.caption,
+                imageUrl = item.image,
+                videoUrl = item.video,
+                permalink = item.url,
+                facebookPageUrl = "https://www.facebook.com/${spec.handle}/",
+                sourceBadge = "Wikimedia Commons",
+            )
+        }
+    }
+
     suspend fun loadPostsForHandle(handle: String): List<FacebookPublicPost> = withContext(Dispatchers.IO) {
         val spec = starterPages.firstOrNull { it.handle.equals(handle, ignoreCase = true) }
         val posts = mutableListOf<FacebookPublicPost>()
@@ -330,23 +472,7 @@ internal object FacebookPublicFeed {
             when {
                 spec.handle.equals("wikipedia", ignoreCase = true) -> {
                     // Licensed Wikimedia Commons public videos first (playable in Feed & Watch tab)
-                    FeaturedReels.entries.forEach { (creator, item) ->
-                        posts += FacebookPublicPost(
-                            id = "wiki_vid_${item.code}",
-                            pageHandle = spec.handle,
-                            pageName = spec.displayName,
-                            pageAvatarUrl = spec.avatarUrl,
-                            verified = spec.verified,
-                            publishedLabel = "Featured video",
-                            title = "@${creator.name} · Wikimedia Commons",
-                            body = item.caption,
-                            imageUrl = item.image,
-                            videoUrl = item.video,
-                            permalink = item.url,
-                            facebookPageUrl = "https://www.facebook.com/${spec.handle}/",
-                            sourceBadge = "Wikimedia Commons",
-                        )
-                    }
+                    posts += licensedVideos()
                     spec.rssFeedUrl?.let { url ->
                         posts += fetchRssOrAtomPosts(url, spec, limit = 6)
                     }
@@ -361,7 +487,8 @@ internal object FacebookPublicFeed {
                             pageName = spec.displayName,
                             pageAvatarUrl = published.avatar.ifBlank { spec.avatarUrl },
                             verified = spec.verified,
-                            publishedLabel = "Published",
+                            publishedLabel = "",
+                            publishedSeconds = item.postedAtSeconds,
                             title = "",
                             body = item.caption.ifBlank { "Published public showcase media" },
                             imageUrl = item.image,
@@ -396,7 +523,7 @@ internal object FacebookPublicFeed {
                     body = meta.description.ifBlank { "Public Facebook page metadata fetched without sign-in." },
                     imageUrl = meta.imageUrl,
                     videoUrl = "",
-                    permalink = meta.canonicalUrl.ifBlank { pageUrl },
+                    permalink = meta.canonicalUrl.takeIf(::isFacebookPage) ?: pageUrl,
                     facebookPageUrl = pageUrl,
                     sourceBadge = "facebook.com OG",
                 )
@@ -443,7 +570,6 @@ internal object FacebookPublicFeed {
                 .ifBlank { extractAtomLinkHref(block) }
                 .ifBlank { "https://www.facebook.com/${spec.handle}/" }
             val pubDate = extractXmlTag(block, "pubDate")
-                .ifBlank { extractXmlTag(block, "updated") }
                 .ifBlank { extractXmlTag(block, "published") }
             val imageUrl = extractFeedImageUrl(block, rawDesc)
 
@@ -464,6 +590,7 @@ internal object FacebookPublicFeed {
                 pageAvatarUrl = spec.avatarUrl,
                 verified = spec.verified,
                 publishedLabel = formatShortFeedDate(pubDate),
+                publishedSeconds = publishedSeconds(pubDate),
                 title = cleanTitle,
                 body = displayBody,
                 imageUrl = imageUrl,
@@ -477,15 +604,10 @@ internal object FacebookPublicFeed {
 
     private fun extractMetaContent(html: String, key: String): String? {
         val escaped = Regex.escape(key)
-        val patterns = listOf(
-            Regex("""<meta[^>]+(?:property|name)\s*=\s*["']$escaped["'][^>]+content\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE),
-            Regex("""<meta[^>]+content\s*=\s*["']([^"']*)["'][^>]+(?:property|name)\s*=\s*["']$escaped["']""", RegexOption.IGNORE_CASE),
-        )
-        for (pattern in patterns) {
-            val hit = pattern.find(html)?.groupValues?.getOrNull(1)?.trim()
-            if (!hit.isNullOrBlank()) return hit
-        }
-        return null
+        val tag = Regex("""<meta\b[^>]*\b(?:property|name)\s*=\s*["']$escaped["'][^>]*>""", RegexOption.IGNORE_CASE)
+            .find(html)?.value ?: return null
+        return Regex("""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+            .find(tag)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }?.trim()
     }
 
     private fun extractHtmlTagContent(html: String, tag: String): String? =

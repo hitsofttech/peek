@@ -48,7 +48,6 @@ internal object InstagramDiscoveryParser {
         "instagr.am",
     )
 
-    private val REDIRECT_PARAM_KEYS = listOf("uddg", "q", "url", "u", "ru", "target", "dest")
 
     private val RESERVED_SEGMENTS = setOf(
         "explore",
@@ -91,17 +90,8 @@ internal object InstagramDiscoveryParser {
      * into a clean `https://www.instagram.com/...` URL when the target is an Instagram link.
      */
     fun unwrapInstagramUrl(rawUrl: String): String? {
-        val trimmed = rawUrl.trim().trimEnd('.', ',', ';', ')', ']')
-        if (trimmed.isBlank()) return null
-        val normalizedInput = when {
-            trimmed.startsWith("//") -> "https:$trimmed"
-            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
-            else -> trimmed
-        }
-        val uri = runCatching { URI(normalizedInput) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase() ?: return null
-
-        if (host in INSTAGRAM_HOSTS) {
+        val uri = com.mustafashakir.peek.data.discovery.SearchLinks.social(rawUrl) ?: return null
+        if (uri.host.lowercase() in INSTAGRAM_HOSTS) {
             val path = uri.rawPath?.takeIf { it.isNotBlank() } ?: "/"
             val imgIndex = extractQueryParam(uri.rawQuery, "img_index")
                 ?.toIntOrNull()
@@ -110,18 +100,6 @@ internal object InstagramDiscoveryParser {
             return "https://www.instagram.com$path$querySuffix"
         }
 
-        // Check query parameters on search-engine redirect links (Google, DuckDuckGo, etc.)
-        val rawQuery = uri.rawQuery.orEmpty()
-        if (rawQuery.isNotBlank()) {
-            for (key in REDIRECT_PARAM_KEYS) {
-                val candidate = extractQueryParam(rawQuery, key) ?: continue
-                if (candidate.contains("instagram.com", ignoreCase = true) ||
-                    candidate.contains("instagr.am", ignoreCase = true)
-                ) {
-                    unwrapInstagramUrl(candidate)?.let { return it }
-                }
-            }
-        }
         return null
     }
 

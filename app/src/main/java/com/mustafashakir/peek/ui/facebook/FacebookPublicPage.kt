@@ -2,13 +2,13 @@ package com.mustafashakir.peek.ui.facebook
 
 import android.content.Intent
 import android.net.Uri
-import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,6 +108,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import com.mustafashakir.peek.data.discovery.DiscoveryFeed
+import com.mustafashakir.peek.data.discovery.DesktopSearch
+import com.mustafashakir.peek.data.discovery.rankFacebook
 import com.mustafashakir.peek.data.facebook.FacebookLocalStore
 import com.mustafashakir.peek.data.facebook.FacebookPublicFeed
 import com.mustafashakir.peek.data.facebook.FacebookPublicPageProfile
@@ -117,6 +127,7 @@ import com.mustafashakir.peek.ui.instagram.ReelMediaSurface
 import com.mustafashakir.peek.ui.instagram.rememberMediaDownloadPolicy
 import com.mustafashakir.peek.ui.instagram.rememberSelectiveMediaDownloader
 import com.mustafashakir.peek.ui.theme.Inter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private enum class FacebookTab(
@@ -157,23 +168,41 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
     var activeTab by rememberSaveable(initial) {
         mutableStateOf(
             when {
-                initialSpecificUrl != null && initialHandle == null -> FacebookTab.WEB
+                initialSpecificUrl != null && (initialHandle == null || FacebookPublicFeed.isPostUrl(initialSpecificUrl)) -> FacebookTab.WEB
+                initialHandle != null -> FacebookTab.PAGES
                 else -> FacebookTab.FEED
             },
         )
     }
-    var selectedPageHandle by rememberSaveable(initial) { mutableStateOf(initialHandle) }
+    var selectedPageHandle by rememberSaveable(initial) { mutableStateOf(initialHandle.takeIf { activeTab == FacebookTab.PAGES }) }
+    var profileOrigin by rememberSaveable { mutableStateOf(FacebookTab.FEED) }
+    var webOrigin by rememberSaveable { mutableStateOf(FacebookTab.FEED) }
+    var watchOrigin by rememberSaveable { mutableStateOf(FacebookTab.FEED) }
+    var watchStart by rememberSaveable { mutableStateOf<String?>(null) }
+    var explicitPlay by rememberSaveable { mutableStateOf<String?>(null) }
+    var directRequest by rememberSaveable(initial) { mutableStateOf(initialSpecificUrl?.takeIf(FacebookPublicFeed::isPostUrl)) }
+    val feedState = rememberLazyListState()
     var webPageUrl by rememberSaveable(initial) {
         mutableStateOf(initialSpecificUrl ?: "https://www.facebook.com/NASA/")
     }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var input by rememberSaveable(initial) { mutableStateOf(initialSpecificUrl.orEmpty()) }
+    var desktopRequest by remember(initial) { mutableStateOf<FacebookDesktopRequest?>(null) }
+    var resultsOrigin by remember(initial) { mutableStateOf<FacebookTab?>(null) }
+    var resultDestination by remember(initial) { mutableStateOf<FacebookTab?>(null) }
+    val keyword = input.trim()
+    val looksLikeLink = keyword.contains("://") || keyword.startsWith("www.", true) ||
+        keyword.startsWith("facebook.com/", true) || keyword.startsWith("m.facebook.com/", true)
     var invalidInput by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var webReloadNonce by remember { mutableIntStateOf(0) }
 
     var pages by remember { mutableStateOf(FacebookPublicFeed.starterPages.map { FacebookPublicFeed.starterProfile(it.handle) }) }
     var posts by remember { mutableStateOf<List<FacebookPublicPost>>(emptyList()) }
+    val discovered by DiscoveryFeed.facebook.collectAsStateWithLifecycle()
+    var loaded by remember { mutableStateOf(FacebookPublicFeed.licensedVideos()) }
+    var publicPosts by remember { mutableStateOf<List<FacebookPublicPost>>(emptyList()) }
+    var watchItems by remember { mutableStateOf<List<FacebookPublicPost>>(emptyList()) }
     var isLoadingFeed by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -226,6 +255,9 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
     }
 
     fun openPageProfile(handle: String, exactUrl: String? = null) {
+        if (handle.isBlank()) return
+        if (activeTab == FacebookTab.WATCH && watchOrigin == FacebookTab.PAGES) watchOrigin = FacebookTab.FEED
+        profileOrigin = activeTab
         selectedPageHandle = handle
         webPageUrl = exactUrl ?: "https://www.facebook.com/$handle/"
         activeTab = FacebookTab.PAGES
@@ -233,30 +265,123 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
 
     fun openInWebTab(url: String) {
         val normalized = publicPageUrl(url) ?: return
-        selectedPageHandle = null
+        if (activeTab == FacebookTab.WATCH && watchOrigin == FacebookTab.WEB) watchOrigin = FacebookTab.FEED
+        if (activeTab != FacebookTab.WEB) webOrigin = activeTab
+        directRequest = null
         webPageUrl = normalized
         input = normalized
         activeTab = FacebookTab.WEB
         webReloadNonce++
     }
 
+    fun openSearch() {
+        resultDestination = null
+        searchExpanded = true
+        if (isFacebookPage(input)) input = desktopRequest?.query.orEmpty()
+        invalidInput = false
+    }
+
+    fun playVideo(post: FacebookPublicPost) {
+        if (activeTab != FacebookTab.WATCH) watchOrigin = activeTab
+        if (watchOrigin == FacebookTab.PAGES && profileOrigin == FacebookTab.WATCH) profileOrigin = FacebookTab.FEED
+        watchStart = post.id
+        explicitPlay = post.id
+        val related = desktopRequest?.posts.orEmpty().takeIf { results -> results.any { it.id == post.id } }.orEmpty()
+        watchItems = (listOf(post) + (related + posts).filter { it.videoUrl.isNotBlank() }).distinctBy { it.id }
+        activeTab = FacebookTab.WATCH
+    }
+
     fun submitInput() {
-        val url = publicPageUrl(input)
+        val url = if (looksLikeLink && !keyword.contains("://")) {
+            "https://$keyword".takeIf(::isFacebookPage)
+        } else publicPageUrl(input)
         invalidInput = url == null
         if (url != null) {
             focusManager.clearFocus()
             keyboardController?.hide()
             searchExpanded = false
+            desktopRequest = null
             webPageUrl = url
             val handle = FacebookPublicFeed.extractHandle(url)
-            if (handle != null && activeTab != FacebookTab.WEB) {
-                selectedPageHandle = handle
-                activeTab = FacebookTab.PAGES
+            if (FacebookPublicFeed.isPostUrl(url)) {
+                openInWebTab(url)
+                directRequest = url
+            } else if (handle != null && activeTab != FacebookTab.WEB) {
+                openPageProfile(handle, url)
             } else {
-                selectedPageHandle = null
-                activeTab = FacebookTab.WEB
-                webReloadNonce++
+                openInWebTab(url)
             }
+        }
+    }
+
+    fun searchDesktop() {
+        if (keyword.isBlank()) return
+        if (looksLikeLink) {
+            submitInput()
+            return
+        }
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        directRequest = null
+        invalidInput = false
+        searchExpanded = true
+        resultDestination = null
+        desktopRequest = FacebookDesktopRequest(keyword)
+    }
+
+    // Each request owns its result state. An old callback cannot publish into a newer request.
+    LaunchedEffect(desktopRequest) {
+        val request = desktopRequest ?: return@LaunchedEffect
+        try {
+            request.posts = DesktopSearch.facebook(context, request.query)
+                .filter { isFacebookPage(it.permalink) }
+                .distinctBy { it.permalink }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            request.failed = true
+        } finally {
+            request.loading = false
+        }
+    }
+
+    LaunchedEffect(directRequest, activeTab) {
+        val url = directRequest ?: return@LaunchedEffect
+        if (activeTab != FacebookTab.WEB) {
+            directRequest = null
+            return@LaunchedEffect
+        }
+        val post = FacebookPublicFeed.discoverPost(url)
+        if (url != directRequest || activeTab != FacebookTab.WEB) return@LaunchedEffect
+        directRequest = null
+        if (post != null) {
+            publicPosts = (listOf(post) + publicPosts).distinctBy { it.id }
+            if (post.videoUrl.isNotBlank()) {
+                playVideo(post)
+                explicitPlay = null
+                watchOrigin = if (webOrigin == FacebookTab.WATCH) FacebookTab.FEED else webOrigin
+            } else detailPost = post
+        }
+    }
+
+    LaunchedEffect(loaded, discovered, publicPosts, followedHandles, reloadNonce, activeTab == FacebookTab.FEED) {
+        val candidates = (publicPosts + discovered + loaded).distinctBy { it.id }
+        val ranked = rankFacebook(context, candidates, followedHandles, reactions, savedPostIds)
+        posts = ranked
+        val videos = ranked.filter { it.videoUrl.isNotBlank() }
+        watchItems = if (activeTab == FacebookTab.WATCH || selectedPageHandle != null && profileOrigin == FacebookTab.WATCH) {
+            (watchItems + videos).distinctBy { it.id }
+        } else videos
+    }
+
+    LaunchedEffect(followedHandles, reloadNonce) {
+        followedHandles.chunked(3).forEach { batch ->
+            batch.map { handle ->
+                launch {
+                    val fresh = FacebookPublicFeed.loadPagePosts(handle)
+                    if (fresh.isNotEmpty()) publicPosts = (fresh + publicPosts).distinctBy { it.id }
+                }
+            }.forEach { it.join() }
         }
     }
 
@@ -266,7 +391,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
             .distinctBy { it.lowercase() }
         val (loadedPages, loadedPosts) = FacebookPublicFeed.loadPublicFeed(handlesToFetch)
         pages = loadedPages
-        posts = loadedPosts
+        if (loadedPosts.isNotEmpty()) loaded = loadedPosts
         isLoadingFeed = false
         isRefreshing = false
     }
@@ -280,7 +405,12 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
             return@LaunchedEffect
         }
         isLoadingPage = true
+        activePagePosts = emptyList()
         activePageProfile = FacebookPublicFeed.starterProfile(handle)
+        val publicJob = launch {
+            val fresh = FacebookPublicFeed.loadPagePosts(handle)
+            if (fresh.isNotEmpty()) publicPosts = (fresh + publicPosts).distinctBy { it.id }
+        }
         val profileJob = launch {
             activePageProfile = FacebookPublicFeed.loadPageProfile(webPageUrl.takeIf {
                 FacebookPublicFeed.extractHandle(it).equals(handle, ignoreCase = true)
@@ -291,16 +421,41 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
         }
         profileJob.join()
         postsJob.join()
+        publicJob.join()
         isLoadingPage = false
     }
 
     val handleBack: () -> Unit = {
-        if (selectedPageHandle != null && initialHandle == null) {
-            selectedPageHandle = null
-        } else {
-            back()
+        when {
+            showInfoSheet -> showInfoSheet = false
+            detailPost != null -> detailPost = null
+            searchExpanded -> {
+                searchExpanded = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+            desktopRequest != null && activeTab == resultDestination -> {
+                activeTab = resultsOrigin ?: FacebookTab.FEED
+                resultDestination = null
+                input = desktopRequest?.query.orEmpty()
+                searchExpanded = true
+            }
+            activeTab == FacebookTab.WEB -> activeTab = webOrigin
+            activeTab == FacebookTab.PAGES && selectedPageHandle != null -> {
+                selectedPageHandle = null
+                activeTab = profileOrigin
+            }
+            activeTab == FacebookTab.WATCH -> {
+                activeTab = watchOrigin
+                watchOrigin = FacebookTab.FEED
+                if (activeTab == FacebookTab.PAGES && profileOrigin == FacebookTab.WATCH) profileOrigin = FacebookTab.FEED
+            }
+            activeTab != FacebookTab.FEED -> activeTab = FacebookTab.FEED
+            feedState.canScrollBackward -> { scope.launch { feedState.animateScrollToItem(0) } }
+            else -> back()
         }
     }
+    BackHandler(onBack = handleBack)
 
     Column(
         modifier = Modifier
@@ -340,7 +495,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                 color = palette.wordmarkColor,
                 style = TextStyle(
                     fontFamily = Inter,
-                    fontSize = 26.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = (-1.1).sp,
                 ),
@@ -350,25 +505,26 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(palette.blueTintBg)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .clickable(role = Role.Button, onClick = back)
+                    .padding(horizontal = 6.dp, vertical = 9.dp),
             ) {
                 Text(
-                    text = "PUBLIC",
+                    text = "Instagram",
                     color = palette.metaBlue,
-                    style = TextStyle(fontFamily = Inter, fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                    style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.Bold),
                 )
             }
             Spacer(Modifier.weight(1f))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 FacebookCircleAction(
                     icon = Icons.Rounded.Search,
                     contentDescription = "Search Facebook public page",
                     palette = palette,
                     active = searchExpanded,
-                    onClick = { searchExpanded = !searchExpanded },
+                    onClick = { if (searchExpanded) searchExpanded = false else openSearch() },
                 )
                 FacebookCircleAction(
                     icon = Icons.Rounded.Refresh,
@@ -422,7 +578,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                             if (input.isEmpty()) {
                                 Text(
-                                    text = "Page name (e.g. NASA) or https://facebook.com/…",
+                                    text = "Keywords, page or Facebook link",
                                     color = palette.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -432,14 +588,16 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             BasicTextField(
                                 value = input,
                                 onValueChange = {
+                                    desktopRequest = null
+                                    directRequest = null
                                     input = it
                                     invalidInput = false
                                 },
                                 singleLine = true,
                                 textStyle = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, color = palette.textPrimary),
                                 cursorBrush = SolidColor(palette.metaBlue),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = { submitInput() }),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { searchDesktop() }),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -451,6 +609,8 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                                     .background(palette.textSecondary.copy(alpha = 0.25f))
                                     .clickable(role = Role.Button) {
                                         input = ""
+                                        desktopRequest = null
+                                        directRequest = null
                                         invalidInput = false
                                     },
                                 contentAlignment = Alignment.Center,
@@ -469,15 +629,34 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             .height(40.dp)
                             .clip(CircleShape)
                             .background(if (input.isNotBlank()) palette.metaBlue else palette.pillBg)
-                            .clickable(enabled = input.isNotBlank(), role = Role.Button, onClick = ::submitInput)
+                            .clickable(enabled = keyword.isNotBlank(), role = Role.Button, onClick = ::searchDesktop)
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "Open",
+                            text = if (looksLikeLink) "Open" else "Search",
                             color = if (input.isNotBlank()) Color.White else palette.textSecondary,
                             style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                         )
+                    }
+                }
+                if (!looksLikeLink) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Desktop web search", color = palette.textSecondary, fontSize = 12.sp)
+                        if (publicPageUrl(keyword) != null) {
+                            Text(
+                                "Open page",
+                                color = palette.metaBlue,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                modifier = Modifier.clickable(role = Role.Button, onClick = ::submitInput)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
                 if (invalidInput) {
@@ -510,6 +689,14 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             indication = null,
                             role = Role.Tab,
                         ) {
+                            searchExpanded = false
+                            resultDestination = null
+                            if (tab == FacebookTab.WEB) webOrigin = FacebookTab.FEED
+                            if (tab == FacebookTab.WATCH && activeTab != tab) {
+                                watchOrigin = FacebookTab.FEED
+                                explicitPlay = null
+                                watchItems = posts.filter { it.videoUrl.isNotBlank() }
+                            }
                             activeTab = tab
                             if (tab == FacebookTab.WEB && input.isBlank()) {
                                 input = webPageUrl
@@ -547,7 +734,26 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
 
         // Active Tab Body
         Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            when (activeTab) {
+            val request = desktopRequest
+            if (searchExpanded && request != null && request.query == keyword) {
+                FacebookDesktopResults(
+                    request = request,
+                    palette = palette,
+                    onRetry = ::searchDesktop,
+                    onOpen = { post ->
+                        searchExpanded = false
+                        resultsOrigin = activeTab
+                        resultDestination = FacebookTab.WEB
+                        openInWebTab(post.permalink)
+                    },
+                    onPlay = { post ->
+                        searchExpanded = false
+                        resultsOrigin = activeTab
+                        resultDestination = FacebookTab.WATCH
+                        playVideo(post)
+                    },
+                )
+            } else when (activeTab) {
                 FacebookTab.FEED -> {
                     PullToRefreshBox(
                         isRefreshing = isRefreshing,
@@ -558,6 +764,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         LazyColumn(
+                            state = feedState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -584,12 +791,12 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                                             .height(38.dp)
                                             .clip(CircleShape)
                                             .border(0.8.dp, palette.divider, CircleShape)
-                                            .clickable(role = Role.Button) { searchExpanded = true }
+                                            .clickable(role = Role.Button, onClick = ::openSearch)
                                             .padding(horizontal = 14.dp),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
-                                            text = "Search a public Facebook page or URL…",
+                                            text = "Search Facebook posts, pages or links…",
                                             color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -623,7 +830,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                                     pages = pages,
                                     palette = palette,
                                     onOpenPage = { openPageProfile(it.handle, it.pageUrl) },
-                                    onOpenSearch = { searchExpanded = true },
+                                    onOpenSearch = ::openSearch,
                                 )
                             }
 
@@ -676,12 +883,16 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                                         isFollowing = following,
                                         reaction = reactions[post.id],
                                         isSaved = post.id in savedPostIds,
-                                        onOpenPage = { openPageProfile(post.pageHandle, post.facebookPageUrl) },
+                                        onOpenPage = {
+                                            if (post.pageHandle.isBlank()) openInWebTab(post.permalink)
+                                            else openPageProfile(post.pageHandle, post.facebookPageUrl)
+                                        },
                                         onToggleFollow = { toggleFollow(post.pageHandle) },
                                         onSetReaction = { rx -> setReaction(post.id, rx) },
                                         onToggleSave = { toggleSave(post.id) },
                                         onOpenDetails = { detailPost = post },
-                                        onOpenWeb = { openInWebTab(post.facebookPageUrl) },
+                                        onPlay = { playVideo(post) },
+                                        onOpenWeb = { openInWebTab(post.permalink.takeIf(::isFacebookPage) ?: post.facebookPageUrl) },
                                         onShare = { shareLink(post.permalink.ifBlank { post.facebookPageUrl }) },
                                         onDownloadVideo = if (post.videoUrl.isNotBlank()) {
                                             {
@@ -709,7 +920,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                     if (activeHandle != null) {
                         FacebookPageProfileView(
                             profile = activePageProfile ?: FacebookPublicFeed.starterProfile(activeHandle),
-                            posts = activePagePosts,
+                            posts = (posts.filter { it.pageHandle.equals(activeHandle, true) } + activePagePosts).distinctBy { it.id },
                             isLoading = isLoadingPage,
                             isFollowing = followedHandles.any { it.equals(activeHandle, ignoreCase = true) },
                             reactions = reactions,
@@ -722,6 +933,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             onSetReaction = ::setReaction,
                             onToggleSave = ::toggleSave,
                             onOpenDetails = { detailPost = it },
+                            onPlay = ::playVideo,
                             onDownloadVideo = { post ->
                                 scope.launch {
                                     selectiveDownloader.downloadDirectMedia(
@@ -741,19 +953,26 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             onOpenPage = { openPageProfile(it.handle, it.pageUrl) },
                             onOpenWeb = { openInWebTab(it.pageUrl) },
                             onToggleFollow = ::toggleFollow,
-                            onOpenSearch = { searchExpanded = true },
+                            onOpenSearch = ::openSearch,
                         )
                     }
                 }
 
                 FacebookTab.WATCH -> {
-                    val videoPosts = remember(posts) { posts.filter { it.videoUrl.isNotBlank() } }
                     FacebookWatchTabView(
-                        videoPosts = videoPosts,
+                        videoPosts = watchItems,
+                        startId = watchStart,
+                        explicitPlay = explicitPlay,
+                        onPage = { watchStart = it },
+                        obscured = searchExpanded || detailPost != null || showInfoSheet,
+                        isLoading = isLoadingFeed,
                         autoPlayEnabled = mediaPolicy.autoPlayReels,
                         palette = palette,
                         reactions = reactions,
-                        onOpenPage = { openPageProfile(it.pageHandle, it.facebookPageUrl) },
+                        onOpenPage = {
+                            if (it.pageHandle.isBlank()) openInWebTab(it.permalink)
+                            else openPageProfile(it.pageHandle, it.facebookPageUrl)
+                        },
                         onSetReaction = ::setReaction,
                         onShare = { shareLink(it.permalink.ifBlank { it.facebookPageUrl }) },
                         onDownload = { post ->
@@ -775,14 +994,6 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                         reload = webReloadNonce,
                         palette = palette,
                         onRetry = { webReloadNonce++ },
-                        onSwitchToMobile = {
-                            val mobile = webPageUrl
-                                .replace("://www.facebook.com/", "://m.facebook.com/")
-                                .replace("://facebook.com/", "://m.facebook.com/")
-                            webPageUrl = mobile
-                            input = mobile
-                            webReloadNonce++
-                        },
                         onOpenExternal = { openExternalBrowser(webPageUrl) },
                         onBackToFeed = { activeTab = FacebookTab.FEED },
                     )
@@ -837,13 +1048,22 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             }
                         }
                         Text(
-                            text = "${post.publishedLabel} · Source: ${post.sourceBadge}",
+                            text = "${post.publicationTime} · ${post.sourceBadge}",
                             color = palette.textSecondary,
                             style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
                         )
                     }
                 }
-                if (post.imageUrl.isNotBlank()) {
+                if (post.videoUrl.isNotBlank()) {
+                    Text(
+                        "Play video",
+                        color = palette.metaBlue,
+                        modifier = Modifier.clickable(role = Role.Button) {
+                            detailPost = null
+                            playVideo(post)
+                        }.padding(12.dp),
+                    )
+                } else if (post.imageUrl.isNotBlank()) {
                     AsyncImage(
                         model = post.imageUrl,
                         contentDescription = post.title,
@@ -873,7 +1093,7 @@ internal fun FacebookPublicPage(initial: String, back: () -> Unit) {
                             .background(palette.metaBlue)
                             .clickable(role = Role.Button) {
                                 detailPost = null
-                                openInWebTab(post.facebookPageUrl)
+                                openInWebTab(post.permalink.takeIf(::isFacebookPage) ?: post.facebookPageUrl)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1142,6 +1362,7 @@ private fun FacebookPageProfileView(
     onSetReaction: (String, FacebookReaction?) -> Unit,
     onToggleSave: (String) -> Unit,
     onOpenDetails: (FacebookPublicPost) -> Unit,
+    onPlay: (FacebookPublicPost) -> Unit,
     onDownloadVideo: (FacebookPublicPost) -> Unit,
 ) {
     LazyColumn(
@@ -1369,12 +1590,13 @@ private fun FacebookPageProfileView(
                     isFollowing = isFollowing,
                     reaction = reactions[post.id],
                     isSaved = post.id in savedPostIds,
-                    onOpenPage = {},
+                    onOpenPage = { onOpenWeb(profile.pageUrl) },
                     onToggleFollow = onToggleFollow,
                     onSetReaction = { rx -> onSetReaction(post.id, rx) },
                     onToggleSave = { onToggleSave(post.id) },
                     onOpenDetails = { onOpenDetails(post) },
-                    onOpenWeb = { onOpenWeb(profile.pageUrl) },
+                    onPlay = { onPlay(post) },
+                    onOpenWeb = { onOpenWeb(post.permalink.takeIf(::isFacebookPage) ?: profile.pageUrl) },
                     onShare = { onShare(post.permalink.ifBlank { profile.pageUrl }) },
                     onDownloadVideo = if (post.videoUrl.isNotBlank()) {
                         { onDownloadVideo(post) }
@@ -1390,6 +1612,11 @@ private fun FacebookPageProfileView(
 @Composable
 private fun FacebookWatchTabView(
     videoPosts: List<FacebookPublicPost>,
+    startId: String?,
+    explicitPlay: String?,
+    onPage: (String) -> Unit,
+    obscured: Boolean,
+    isLoading: Boolean,
     autoPlayEnabled: Boolean,
     palette: FacebookPalette,
     reactions: Map<String, FacebookReaction>,
@@ -1398,15 +1625,13 @@ private fun FacebookWatchTabView(
     onShare: (FacebookPublicPost) -> Unit,
     onDownload: (FacebookPublicPost) -> Unit,
 ) {
-    var activeVideoId by remember(videoPosts) { mutableStateOf(if (autoPlayEnabled) videoPosts.firstOrNull()?.id else null) }
-
     if (videoPosts.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize().padding(28.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "Public videos from Wikimedia Commons and open feeds appear here.",
+                text = if (isLoading) "Looking for public videos…" else "No playable public videos available.",
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center,
                 style = TextStyle(fontFamily = Inter, fontSize = 14.sp),
@@ -1415,38 +1640,30 @@ private fun FacebookWatchTabView(
         return
     }
 
-    LazyColumn(
+    val pager = rememberPagerState(
+        initialPage = videoPosts.indexOfFirst { it.id == startId }.coerceAtLeast(0),
+        pageCount = { videoPosts.size },
+    )
+    val scope = rememberCoroutineScope()
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val selected = videoPosts.getOrNull(pager.settledPage)?.id
+    LaunchedEffect(selected) { selected?.let(onPage) }
+    var manualPlay by remember(selected) { mutableStateOf(selected == explicitPlay) }
+    var paused by remember(selected, autoPlayEnabled) { mutableStateOf(false) }
+    VerticalPager(
+        state = pager,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "watch_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.surface)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Watch · Public Videos",
-                    color = palette.textPrimary,
-                    style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
-                )
-                Text(
-                    text = "${videoPosts.size} videos",
-                    color = palette.textSecondary,
-                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                )
-            }
-        }
-        items(videoPosts, key = { "watch_${it.id}" }) { post ->
-            val playing = activeVideoId == post.id
+        key = { videoPosts[it].id },
+    ) { index ->
+            val post = videoPosts[index]
+            val active = post.id == selected && (autoPlayEnabled || manualPlay)
+            val playing = active && !paused && !obscured && lifecycle == Lifecycle.State.RESUMED
+            var failed by remember(post.videoUrl) { mutableStateOf(false) }
+            var attempt by remember(post.videoUrl) { mutableIntStateOf(0) }
             val reaction = reactions[post.id]
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .background(palette.surface),
             ) {
                 Row(
@@ -1465,7 +1682,7 @@ private fun FacebookWatchTabView(
                             style = TextStyle(fontFamily = Inter, fontSize = 14.5.sp, fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = "${post.publishedLabel} · ${post.sourceBadge}",
+                            text = "${post.publicationTime} · ${post.sourceBadge}",
                             color = palette.textSecondary,
                             style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
                         )
@@ -1499,24 +1716,52 @@ private fun FacebookWatchTabView(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f / 10f)
+                        .weight(1f)
                         .background(Color.Black)
                         .clickable(role = Role.Button) {
-                            activeVideoId = if (playing) null else post.id
+                            paused = playing && !failed
+                            if (failed) {
+                                attempt++
+                                failed = false
+                            }
+                            manualPlay = true
+                        }
+                        .semantics {
+                            contentDescription = when {
+                                failed -> "Retry video"
+                                playing -> "Pause video"
+                                else -> "Play video"
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    ReelMediaSurface(
-                        owner = post.pageHandle,
-                        url = post.permalink,
-                        title = post.body,
-                        image = post.imageUrl,
-                        video = post.videoUrl,
-                        active = playing,
-                        muted = false,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    if (!playing) {
+                    key(attempt) {
+                        ReelMediaSurface(
+                            owner = post.pageHandle.ifBlank { post.pageName },
+                            url = post.permalink,
+                            title = post.body,
+                            image = post.imageUrl,
+                            video = post.videoUrl,
+                            active = active,
+                            paused = !playing,
+                            onFailure = { failed = true },
+                            onEnd = if (autoPlayEnabled && videoPosts.size > 1) {
+                                {
+                                    if (playing && !pager.isScrollInProgress) {
+                                        scope.launch {
+                                            if (index == videoPosts.lastIndex) pager.scrollToPage(0)
+                                            else pager.animateScrollToPage(index + 1)
+                                        }
+                                    }
+                                }
+                            } else null,
+                            muted = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (failed) {
+                        Text("Retry video", color = Color.White, modifier = Modifier.background(Color.Black).padding(12.dp))
+                    } else if (!playing) {
                         Box(
                             modifier = Modifier
                                 .size(54.dp)
@@ -1537,13 +1782,14 @@ private fun FacebookWatchTabView(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (reaction != null) "${reaction.emoji} ${reaction.label} · Local" else "👍 Tap to react locally",
+                        text = if (reaction != null) "${reaction.emoji} ${reaction.label} · Local" else "👍 Like locally",
                         color = if (reaction != null) palette.metaBlue else palette.textSecondary,
                         style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                         modifier = Modifier.clickable(role = Role.Button) {
                             onSetReaction(post.id, if (reaction == null) FacebookReaction.LIKE else null)
                         },
                     )
+                    Text("${index + 1} / ${videoPosts.size}", color = palette.textSecondary, fontSize = 13.sp)
                     Text(
                         text = "Share",
                         color = palette.textSecondary,
@@ -1552,7 +1798,6 @@ private fun FacebookWatchTabView(
                     )
                 }
             }
-        }
     }
 }
 
@@ -1562,7 +1807,6 @@ private fun FacebookSafeWebViewTab(
     reload: Int,
     palette: FacebookPalette,
     onRetry: () -> Unit,
-    onSwitchToMobile: () -> Unit,
     onOpenExternal: () -> Unit,
     onBackToFeed: () -> Unit,
 ) {
@@ -1665,34 +1909,18 @@ private fun FacebookSafeWebViewTab(
                                 style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                             )
                         }
-                        if (!url.contains("://m.facebook.com/")) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.pillBg)
-                                    .clickable(role = Role.Button, onClick = onSwitchToMobile)
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                            ) {
-                                Text(
-                                    text = "Try m.facebook",
-                                    color = palette.textPrimary,
-                                    style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.pillBg)
-                                    .clickable(role = Role.Button, onClick = onRetry)
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                            ) {
-                                Text(
-                                    text = "Retry",
-                                    color = palette.textPrimary,
-                                    style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                                )
-                            }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.pillBg)
+                                .clickable(role = Role.Button, onClick = onRetry)
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = palette.textPrimary,
+                                style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            )
                         }
                     }
                 }
@@ -1701,15 +1929,9 @@ private fun FacebookSafeWebViewTab(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         WebView(context).apply {
+                            DesktopSearch.configure(this)
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.userAgentString = settings.userAgentString.replace("; wv)", ")")
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView,
@@ -1722,7 +1944,8 @@ private fun FacebookSafeWebViewTab(
                                     }
                                     val target = request.url.toString()
                                     val external = !isFacebookPage(target)
-                                    val login = !external && request.url.path.orEmpty().startsWith("/login")
+                                    val path = request.url.path.orEmpty()
+                                    val login = !external && (path.startsWith("/login") || path.startsWith("/checkpoint"))
                                     if (login || (external && !request.hasGesture())) {
                                         restricted = login
                                         loading = false
@@ -1733,25 +1956,32 @@ private fun FacebookSafeWebViewTab(
 
                                 override fun onPageFinished(view: WebView, finishedUrl: String) {
                                     loading = false
-                                    val lowerTitle = view.title.orEmpty().trim().lowercase()
-                                    if (lowerTitle == "error" || lowerTitle.contains("error facebook") ||
-                                        finishedUrl.lowercase().contains("/login")
-                                    ) {
-                                        restricted = true
+                                    if (!isFacebookPage(finishedUrl)) {
                                         failed = true
                                         return
                                     }
+                                    val lowerTitle = view.title.orEmpty().trim().lowercase()
+                                    val login = finishedUrl.lowercase().contains("/login") ||
+                                        finishedUrl.lowercase().contains("/checkpoint") ||
+                                        lowerTitle.contains("log in") || lowerTitle.contains("sign up")
+                                    if (login || lowerTitle == "error" || lowerTitle.contains("error facebook")) {
+                                        restricted = login
+                                        failed = true
+                                        return
+                                    }
+                                    view.evaluateJavascript(DesktopSearch.VIEWPORT_JS, null)
                                     view.postDelayed(
                                         {
+                                            if (!view.isAttachedToWindow || view.url != finishedUrl) return@postDelayed
                                             view.evaluateJavascript(
                                                 "(function(){var t=(document.title||'').toLowerCase();var b=(document.body&&document.body.innerText?document.body.innerText.trim().length:0);return t+'|'+b;})()",
                                             ) { raw ->
                                                 val clean = raw.orEmpty().trim('"')
                                                 val parts = clean.split('|')
                                                 val title = parts.getOrNull(0).orEmpty()
-                                                val bodyLen = parts.getOrNull(1)?.toIntOrNull() ?: 1
+                                                val bodyLen = parts.lastOrNull()?.toIntOrNull() ?: 1
                                                 if (bodyLen == 0 || title.contains("error facebook") || title == "error") {
-                                                    restricted = true
+                                                    restricted = false
                                                     failed = true
                                                 }
                                             }
@@ -1777,13 +2007,16 @@ private fun FacebookSafeWebViewTab(
                                     response: WebResourceResponse,
                                 ) {
                                     if (request.isForMainFrame && response.statusCode >= 400) {
-                                        restricted = true
+                                        restricted = response.statusCode == 401
                                         loading = false
                                         failed = true
                                     }
                                 }
                             }
-                            if (isFacebookPage(url)) loadUrl(url)
+                            if (isFacebookPage(url)) {
+                                val desktop = Uri.parse(url).buildUpon().encodedAuthority("www.facebook.com").build().toString()
+                                if (isFacebookPage(desktop)) loadUrl(desktop)
+                            }
                         }
                     },
                     onRelease = {

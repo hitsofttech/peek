@@ -79,3 +79,38 @@ The same frozen APK passed all four `VistaLibraryTest` checks twice on emulator-
 | Story gesture | The horizontal gesture selected the next sample Story. |
 
 These controlled checks establish local behavior. They did not exercise a live carousel stream, live Facebook login redirect, remote profile pagination, real Story playback or live comment replies. The service limitations from the manual checks remain open.
+
+## Frozen baseline · Vista 1.2.4 (7)
+
+The installed emulator package matched the local APK, SHA-256 `FADF408A932633F928B763E8C537859406592E636621FB0F8DD9F6FB6B6580FA`. No installation or data clearing was needed.
+
+- The Android 16 KB compatibility warning appeared on cold and warm launch. After dismissal, Home displayed the publisher photo feed, Quick peek, account shortcuts and a Reel count that changed from 4 to 28.
+- Back after an attempted Reel tab switch left Vista for the preceding application. Transient UI hierarchy failures prevented confirmation of the active tab at the moment of Back. Recheck Back on each settled tab.
+- The Reels & Stories library opened with an empty Watched tab. Automatic playback, its starting time and current Stories could not be verified in the available pass. Profile showed zero followed accounts.
+- Profile exposed Facebook pages and Settings and appearance. No update control was visible on the Profile screen. A complete Facebook switching and settings check remains pending.
+
+Baseline stopped before development. Source and app data were preserved.
+
+## Planner handoff for 1.3
+
+- Verify local publication date and time from metadata and distinguish missing dates from watch and indexing times.
+- Check swipe, pause, resume, ending, auto-advance and failure recovery for one visible player. Verify that leaving the app pauses audio.
+- Check Back from nested screens and tabs, scrolled Home and Home at the top. Check switching to Facebook, Watch, pages and the return path.
+- Use controlled Android data for topic affinity, followed creators, unseen ordering, freshness and source validation. Check scheduled discovery, failure handling and cached data.
+- Upgrade without clearing data. Verify token handling and refusal of invalid packages. Keep blocked live-service checks separate from controlled results.
+
+## Frozen manual retest · Vista 1.3.0 (8)
+
+The installed APK on emulator-5554 had SHA-256 `59A75F931B46B8E0FA4111656137505A773D2E80344FF009F612495A94DF757C`. Cold launch reached Home without a visible 16 KB warning. No Vista fatal exception appeared in the Android crash buffer.
+
+- **Tab navigation.** Settled Reels displayed Pause and Profile displayed vista.local. Android Back from each returned to Home. After the Explore tap and Back, Home was visible. An accessibility timeout prevented independent confirmation of the intermediate Explore screen.
+- **Scrolled Home.** Screenshots before and after Back confirmed a return from the lower portion of a post to the top account row. The app displayed “Press Back again to exit Vista.” A second Back within three seconds returned to the previous Android application.
+- **Facebook.** The header switch opened Facebook with Feed, Pages, Watch and Web. Watch displayed a labeled Wikimedia Commons video, Pause video and position 1 of 2. Back remained within Facebook. The next Back returned to Vista Home. This verifies the switch and player controls without establishing a live Facebook video source.
+
+Manual testing stopped before this section was appended. No credentials, source edits, builds or data resets were used.
+
+## Android instrumentation and search follow-up
+
+The first 1.3.0 build passed 12 of 13 checks. The video Story rendered and advanced, and the visible Reel autoplayed and advanced. The manual-play test targeted Pause as an icon description although the button uses visible text. Retest with its visible label. An actual @natgeo Reel played on the emulator with a December 11 posting time. JobScheduler ran 13001 and reported 10 trends and 14 Facebook feed items including publisher sources. No API key was used. The test pass is closed.
+
+The next iteration uses a desktop Android WebView and a shared rendered-link parser for every web search. Verify desktop viewport and browser identity, redirect links from several providers, cancellation and blocked results. Recheck playback with autoplay disabled, closed settings and the private update screen.

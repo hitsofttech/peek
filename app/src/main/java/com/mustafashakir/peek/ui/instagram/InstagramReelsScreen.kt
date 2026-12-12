@@ -41,6 +41,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,9 +89,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView as Media3PlayerView
 import coil3.compose.AsyncImage
 import com.mustafashakir.peek.R
-import com.mustafashakir.peek.data.instagram.AndroidInstagramPageLoader
+
 import com.mustafashakir.peek.data.instagram.FeedItem
-import com.mustafashakir.peek.data.instagram.InstagramDirectPageLoader
+
 import com.mustafashakir.peek.data.instagram.Profile
 import com.mustafashakir.peek.data.instagram.ReelRanking
 import com.mustafashakir.peek.data.instagram.FeaturedReels
@@ -96,7 +100,7 @@ import androidx.compose.runtime.key
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mustafashakir.peek.ui.theme.Inter
-import kotlinx.coroutines.CancellationException
+
 import kotlinx.coroutines.delay
 
 @Composable
@@ -123,23 +127,26 @@ internal fun InstagramReelsScreen(
     headerTitleOverride: String? = null,
     onBackOverride: (() -> Unit)? = null,
     followEpoch: Int = 0,
+    overlayOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val library = (LocalContext.current.applicationContext as? PeekApplication)?.library
+    val library = LocalPlaybackLibrary.current ?: (LocalContext.current.applicationContext as? PeekApplication)?.library
+    val pagerScope = rememberCoroutineScope()
     var followingOnly by remember { mutableStateOf(false) }
     var history by remember(generation, followEpoch) { mutableStateOf<List<ReelRanking.History>?>(null) }
     LaunchedEffect(generation, followEpoch) { history = library?.rankingHistory().orEmpty() }
-    var reels by remember(generation, followEpoch, followingOnly) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
-    val pagerState = key(generation, followEpoch, followingOnly) { rememberPagerState { reels.size } }
-    LaunchedEffect(candidates, follows, history, generation, followEpoch, followingOnly, loadingFollowed) {
+    var reels by remember(generation, followingOnly, headerTitleOverride) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
+    val pagerState = key(generation, followingOnly, headerTitleOverride) { rememberPagerState { reels.size } }
+    LaunchedEffect(candidates, follows, history, generation, followEpoch, followingOnly, loadingFollowed, likedCodes, savedCodes, headerTitleOverride) {
         val watched = history ?: return@LaunchedEffect
         val ranked = withContext(Dispatchers.Default) {
-            ReelRanking.rank(candidates, follows, likedCodes, savedCodes, watched, followingOnly && headerTitleOverride == null)
+            if (headerTitleOverride != null) candidates.distinctBy { it.second.code }
+            else ReelRanking.rank(candidates, follows, likedCodes, savedCodes, watched, followingOnly)
         }
         if (loadingFollowed && headerTitleOverride == null && ranked.none { it.first.name in follows }) return@LaunchedEffect
         // Late pages can improve upcoming suggestions without moving the current Reel.
         val latest = ranked.associateBy { it.second.code }
-        val prefix = reels.take(maxOf(pagerState.currentPage, pagerState.settledPage) + 1)
+        val prefix = reels.take(maxOf(pagerState.currentPage, pagerState.settledPage, pagerState.targetPage) + 1)
             .mapNotNull { latest[it.second.code] }
         val pinned = prefix.mapTo(hashSetOf()) { it.second.code }
         reels = prefix + ranked.filterNot { it.second.code in pinned }
@@ -221,6 +228,16 @@ internal fun InstagramReelsScreen(
                     isLiked = post.code in likedCodes,
                     isSaved = post.code in savedCodes,
                     autoPlayEnabled = mediaPolicy.autoPlayReels,
+                    scrolling = pagerState.isScrollInProgress,
+                    overlayOpen = overlayOpen,
+                    onAdvance = if (reels.size > 1) ({
+                        if (pagerState.settledPage == index && !pagerState.isScrollInProgress) {
+                            pagerScope.launch {
+                                if (index < pagerState.pageCount - 1) pagerState.animateScrollToPage(index + 1)
+                                else pagerState.scrollToPage(0)
+                            }
+                        }
+                    }) else null,
                     downloadsAllowed = mediaPolicy.allows(DownloadMediaType.REEL),
                     onOpenPost = { onOpenUrl(post.url) },
                     onOpenProfile = { onOpenUrl("https://www.instagram.com/${author.name}/") },
@@ -363,6 +380,9 @@ private fun ReelPage(
     isLiked: Boolean,
     isSaved: Boolean,
     autoPlayEnabled: Boolean,
+    scrolling: Boolean,
+    overlayOpen: Boolean = false,
+    onAdvance: (() -> Unit)?,
     downloadsAllowed: Boolean,
     onOpenPost: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -375,15 +395,44 @@ private fun ReelPage(
     onMore: () -> Unit,
 ) {
     val context = LocalContext.current
-    val library = (context.applicationContext as? PeekApplication)?.library
+    val library = LocalPlaybackLibrary.current ?: (context.applicationContext as? PeekApplication)?.library
     val scope = rememberCoroutineScope()
     var comments by remember(post.code) { mutableStateOf(false) }
     if (comments) InstagramCommentsSheet(post.url, darkSurface = true) { comments = false }
-    var videoUrl by remember(post.url, post.video) { mutableStateOf(post.video) }
-    var displayImage by remember(post.url, post.image) { mutableStateOf(post.image) }
-    var displayCaption by remember(post.url, post.caption) { mutableStateOf(post.caption) }
     var userStartedPlayback by remember(post.code, active) { mutableStateOf(false) }
+    var paused by remember(post.code, active) { mutableStateOf(false) }
+    LaunchedEffect(autoPlayEnabled) {
+        if (!autoPlayEnabled) {
+            userStartedPlayback = false
+            paused = false
+        }
+    }
+    var progress by remember(post.code, active) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val shouldStream = active && (autoPlayEnabled || userStartedPlayback)
+    val source = rememberVideoSource(post.url, post.video, shouldStream)
+    val videoUrl = source.video
+    val foreground by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val nextClip by androidx.compose.runtime.rememberUpdatedState(onAdvance)
+    // A dead permalink must not stall the session indefinitely. Leave time to retry or pause.
+    LaunchedEffect(source.failed, foreground, scrolling, paused, comments, overlayOpen, shouldStream) {
+        if (source.failed && shouldStream && autoPlayEnabled && !scrolling && !paused && !comments && !overlayOpen &&
+            foreground.isAtLeast(Lifecycle.State.RESUMED)) {
+            delay(5000)
+            nextClip?.invoke()
+        }
+    }
+    val resolved = source.media
+    val displayImage = resolved?.imageVersions?.candidates?.firstOrNull()?.url.orEmpty().ifBlank { post.image }
+    val displayCaption = resolved?.caption?.text.orEmpty().ifBlank { post.caption }
+    val posted = resolved?.takenAt?.takeIf { it > 0 } ?: post.postedAtSeconds
+    fun togglePlayback() {
+        if (!shouldStream) {
+            userStartedPlayback = true
+            paused = false
+        } else {
+            paused = !paused
+        }
+    }
     var isMuted by remember { mutableStateOf(false) }
     var showMuteIndicator by remember { mutableStateOf(false) }
     var showHeartBurst by remember { mutableStateOf(false) }
@@ -391,48 +440,11 @@ private fun ReelPage(
     var downloading by remember(post.code) { mutableStateOf(false) }
     var downloaded by remember(post.code) { mutableStateOf(false) }
 
-    LaunchedEffect(shouldStream, post.url) {
-        if (shouldStream && videoUrl.isBlank()) {
-            val resolved = try {
-                InstagramDirectPageLoader().resolve(post.url)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                try {
-                    AndroidInstagramPageLoader(context).resolve(post.url)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            if (resolved != null) {
-                val streamUrl = resolved.videoVersions.firstOrNull()?.url.orEmpty()
-                val thumbUrl = resolved.imageVersions?.candidates?.firstOrNull()?.url.orEmpty()
-                val textCaption = resolved.caption?.text.orEmpty()
-                if (streamUrl.isNotBlank()) videoUrl = streamUrl
-                if (displayImage.isBlank() && thumbUrl.isNotBlank()) displayImage = thumbUrl
-                if (displayCaption.isBlank() && textCaption.isNotBlank()) displayCaption = textCaption
-
-                val realOwner = resolved.owner.username
-                    .takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
-                    ?.lowercase()
-                    ?: author.name
-                val realAvatar = resolved.owner.profile_pic_url.orEmpty().ifBlank { author.avatar }
-                if (streamUrl.isNotBlank() || thumbUrl.isNotBlank()) {
-                    library?.index(
-                        listOf(
-                            Profile(realOwner, realAvatar, emptyList(), resolved.owner.pk, true) to
-                                post.copy(
-                                    image = displayImage,
-                                    caption = displayCaption,
-                                    reel = true,
-                                    video = videoUrl,
-                                ),
-                        ),
-                    )
-                }
-            }
+    LaunchedEffect(resolved, post.url) {
+        if (resolved != null && videoUrl.isNotBlank()) {
+            library?.index(listOf(author to post.copy(
+                image = displayImage, caption = displayCaption, reel = true, video = videoUrl, postedAtSeconds = posted,
+            )))
         }
     }
 
@@ -454,16 +466,9 @@ private fun ReelPage(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(post.code, autoPlayEnabled, userStartedPlayback) {
+            .pointerInput(post.code, shouldStream, paused) {
                 detectTapGestures(
-                    onTap = {
-                        if (!autoPlayEnabled && !userStartedPlayback) {
-                            userStartedPlayback = true
-                        } else {
-                            isMuted = !isMuted
-                            showMuteIndicator = true
-                        }
-                    },
+                    onTap = { togglePlayback() },
                     onDoubleTap = {
                         onDoubleTapLike()
                         showHeartBurst = true
@@ -478,18 +483,23 @@ private fun ReelPage(
             url = post.url,
             title = displayCaption,
             active = shouldStream,
+            paused = paused || comments || scrolling || overlayOpen,
+            onFailure = source::onPlaybackError,
+            onProgress = { progress = it },
+            onEnd = if (autoPlayEnabled) onAdvance else ({ userStartedPlayback = false }),
             muted = isMuted,
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (active && !shouldStream) {
+        if (shouldStream) VideoStatus(source, Modifier.align(Alignment.Center))
+        if (active && (!shouldStream || (paused && videoUrl.isNotBlank()))) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.62f))
                     .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape)
-                    .clickable(role = Role.Button) { userStartedPlayback = true }
+                    .clickable(role = Role.Button) { togglePlayback() }
                     .padding(horizontal = 18.dp, vertical = 12.dp),
             ) {
                 Row(
@@ -503,7 +513,7 @@ private fun ReelPage(
                         modifier = Modifier.size(26.dp),
                     )
                     Text(
-                        text = "Tap to stream Reel",
+                        text = if (paused) "Resume Reel" else "Tap to stream Reel",
                         color = Color.White,
                         style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                     )
@@ -560,6 +570,11 @@ private fun ReelPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (shouldStream && videoUrl.isNotBlank()) {
+                ReelRailAction(label = if (paused) "Resume" else "Pause", onClick = { togglePlayback() }) {
+                    Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null, tint = Color.White)
+                }
+            }
             ReelRailAction(label = if (isLiked) "1" else "Like", onClick = onToggleLike) {
                 AnimatedLikeIcon(
                     liked = isLiked,
@@ -632,7 +647,7 @@ private fun ReelPage(
             SpinningAudioArt(
                 avatarUrl = author.avatar.ifBlank { post.image },
                 name = author.name,
-                spinning = active,
+                spinning = shouldStream && !paused && !comments && !scrolling && !overlayOpen && videoUrl.isNotBlank(),
                 onClick = onOpenPost,
             )
         }
@@ -695,14 +710,11 @@ private fun ReelPage(
                 Text(if (FeaturedReels.supports(post.url)) "Featured · Wikimedia Commons" else "Suggested for you",
                     color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            if (post.caption.isNotBlank()) {
-                val displayCaption = if (captionExpanded) {
-                    post.caption
-                } else {
-                    post.caption.replace(Regex("\\s*\\n+\\s*"), " ").trim()
-                }
+            Text(postedTime(posted), color = Color.White, fontSize = 12.sp, maxLines = 1)
+            if (displayCaption.isNotBlank()) {
+                val shownCaption = if (captionExpanded) displayCaption else displayCaption.replace(Regex("\\s*\\n+\\s*"), " ").trim()
                 Text(
-                    text = displayCaption,
+                    text = shownCaption,
                     color = Color.White.copy(alpha = 0.94f),
                     maxLines = if (captionExpanded) 6 else 2,
                     overflow = TextOverflow.Ellipsis,
@@ -741,18 +753,19 @@ private fun ReelPage(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.4f))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                    .clickable(role = Role.Button) { isMuted = !isMuted; showMuteIndicator = true }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MusicNote,
+                    imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = "Original audio · ${author.name}",
+                    text = if (isMuted) "Unmute" else "Mute",
                     color = Color.White.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -760,6 +773,9 @@ private fun ReelPage(
                 )
             }
         }
+        if (shouldStream) Box(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth(progress).height(2.dp).background(Color.White)
+        )
     }
 }
 
@@ -845,19 +861,24 @@ internal fun ReelMediaSurface(
     active: Boolean,
     muted: Boolean,
     modifier: Modifier = Modifier,
+    paused: Boolean = false,
+    onFailure: (() -> Unit)? = null,
+    onFirstFrame: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var failed by remember(video) { mutableStateOf(false) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    var failed by remember(video, active) { mutableStateOf(false) }
     var renderedFirstFrame by remember(video, active) { mutableStateOf(false) }
+    var buffering by remember(video, active) { mutableStateOf(true) }
 
     val exoPlayer = remember(video, active) {
         if (video.isNotBlank() && active) {
             ExoPlayer.Builder(context).build().apply {
                 setMediaItem(MediaItem.fromUri(video))
                 repeatMode = if (onEnd == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                playWhenReady = true
+                playWhenReady = false
                 volume = if (muted) 0f else 1f
-                prepare()
             }
         } else {
             null
@@ -865,11 +886,18 @@ internal fun ReelMediaSurface(
     }
 
     val endCallback by androidx.compose.runtime.rememberUpdatedState(onEnd)
-    LaunchedEffect(exoPlayer) {
-        if (exoPlayer != null && onProgress != null) {
+    val progressCallback by androidx.compose.runtime.rememberUpdatedState(onProgress)
+    val failureCallback by androidx.compose.runtime.rememberUpdatedState(onFailure)
+    val frameCallback by androidx.compose.runtime.rememberUpdatedState(onFirstFrame)
+    LaunchedEffect(exoPlayer, paused, resumed, onEnd == null) {
+        exoPlayer?.repeatMode = if (onEnd == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        exoPlayer?.playWhenReady = resumed && !paused
+    }
+    LaunchedEffect(exoPlayer, resumed, paused, onProgress != null) {
+        if (exoPlayer != null && onProgress != null && resumed && !paused) {
             while (true) {
-                if (exoPlayer.duration > 0) onProgress((exoPlayer.currentPosition.toFloat() / exoPlayer.duration).coerceIn(0f, 1f))
-                delay(100)
+                if (exoPlayer.duration > 0) progressCallback?.invoke((exoPlayer.currentPosition.toFloat() / exoPlayer.duration).coerceIn(0f, 1f))
+                delay(125)
             }
         }
     }
@@ -879,15 +907,21 @@ internal fun ReelMediaSurface(
             object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     renderedFirstFrame = true
+                    frameCallback?.invoke()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    buffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_ENDED) endCallback?.invoke()
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     failed = true
+                    failureCallback?.invoke()
                 }
-            }.also(player::addListener)
+            }.also {
+                player.addListener(it)
+                player.prepare()
+            }
         }
         onDispose {
             if (listener != null) exoPlayer.removeListener(listener)
@@ -931,7 +965,10 @@ internal fun ReelMediaSurface(
                     .fillMaxSize()
                     .alpha(videoAlpha),
             )
-        } else if (failed) {
+            if (buffering && !paused) CircularProgressIndicator(
+                modifier = Modifier.size(34.dp), color = Color.White, strokeWidth = 2.dp,
+            )
+        } else if (failed && onFailure == null) {
             Text(
                 text = "Video unavailable",
                 color = Color.White.copy(alpha = 0.78f),

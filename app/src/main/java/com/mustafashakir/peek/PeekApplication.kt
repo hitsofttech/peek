@@ -13,13 +13,18 @@ class PeekApplication : Application(), SingletonImageLoader.Factory {
     internal val library by lazy { com.mustafashakir.peek.data.instagram.VideoLibrary(applicationContext) }
     val container: AppContainer by lazy { DefaultAppContainer(applicationContext) }
 
+    override fun onCreate() {
+        super.onCreate()
+        com.mustafashakir.peek.data.discovery.DiscoveryFeed.initialize(this)
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val httpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val request = chain.request()
                 val updated = if (request.header("User-Agent") == null) {
                     request.newBuilder()
-                        .header("User-Agent", "Vista/1.2.4 (Android; https://github.com/hitsofttech/peek)")
+                        .header("User-Agent", "Vista/1.3.0 (Android)")
                         .build()
                 } else {
                     request

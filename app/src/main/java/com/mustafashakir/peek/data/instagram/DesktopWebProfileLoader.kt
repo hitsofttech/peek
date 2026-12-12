@@ -332,6 +332,7 @@ internal class DesktopWebProfileLoader(
                             /reel|clip|video|play/i.test(html) ||
                             /reel|clip|video/i.test(text);
                         anchors.push({
+                            datetime: a.querySelector('time[datetime]')?.getAttribute('datetime') || '',
                             href: rawHref,
                             img: imgSrc,
                             alt: alt.slice(0, 240),
@@ -417,6 +418,7 @@ internal class DesktopWebProfileLoader(
             video = b.video.ifBlank { a.video },
             children = if (b.children.size > a.children.size) b.children else a.children,
             linkOverride = b.linkOverride.ifBlank { a.linkOverride },
+            postedAtSeconds = b.postedAtSeconds.takeIf { it > 0 } ?: a.postedAtSeconds,
         )
 
         /**
@@ -490,6 +492,7 @@ internal class DesktopWebProfileLoader(
                         caption = caption,
                         reel = isReel,
                         video = "",
+                        postedAtSeconds = runCatching { java.time.Instant.parse(a.str("datetime")).epochSecond }.getOrDefault(0L),
                     )
                     val old = itemsByCode[code]
                     itemsByCode[code] = if (old == null) candidate else mergeFeedItem(old, candidate)
@@ -658,6 +661,8 @@ internal class DesktopWebProfileLoader(
                     caption = caption,
                     reel = isVideoOrClips,
                     video = video,
+                    postedAtSeconds = obj.str("taken_at").toLongOrNull()?.takeIf { it > 0 }
+                        ?: obj.str("taken_at_timestamp").toLongOrNull() ?: 0L,
                 )
                 val existing = items[code]
                 items[code] = if (existing == null) item else mergeFeedItem(existing, item)

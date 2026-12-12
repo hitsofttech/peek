@@ -108,6 +108,7 @@ internal fun InstagramHomeFeed(
     mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
     onOpenReelsTab: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
+    onFacebook: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
@@ -127,6 +128,7 @@ internal fun InstagramHomeFeed(
             .background(colors.background),
     ) {
         HomeTopAppBar(
+            onFacebook = onFacebook,
             selectedFilter = feedFilter,
             hasActivityDot = hasActivityDot,
             onSelectFilter = onSelectFilter,
@@ -307,6 +309,7 @@ internal fun InstagramHomeFeed(
 
 @Composable
 private fun HomeTopAppBar(
+    onFacebook: () -> Unit,
     selectedFilter: FeedFilter,
     hasActivityDot: Boolean,
     onSelectFilter: (FeedFilter) -> Unit,
@@ -328,6 +331,18 @@ private fun HomeTopAppBar(
             selectedFilter = selectedFilter,
             onSelectFilter = onSelectFilter,
         )
+        Box(
+            modifier = Modifier.size(40.dp).clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onFacebook)
+                .semantics { contentDescription = "Switch to Facebook" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(25.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(0xff0866ff)),
+                contentAlignment = Alignment.BottomCenter) {
+                Text("f", fontSize = 23.sp, lineHeight = 23.sp, color = androidx.compose.ui.graphics.Color.White,
+                    fontWeight = FontWeight.ExtraBold)
+            }
+        }
         Spacer(Modifier.weight(1f))
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -661,7 +676,11 @@ private fun InstagramFeedPostCard(
                     }
                 }
                 Text(
-                    text = subtitle,
+                    text = if (post.postedAtSeconds > 0) {
+                        val stamp = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                            .format(java.util.Date(post.postedAtSeconds * 1000))
+                        "$stamp · $subtitle"
+                    } else subtitle,
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

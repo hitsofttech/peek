@@ -44,13 +44,14 @@ internal object PublishedFeed : InstagramPageLoader {
                     ?: if (video.isEmpty()) post.optString("mediaUrl") else post.optString("thumbnailUrl")
                 if (!image.startsWith("https://")) continue
                 val isReel = post.optBoolean("isReel") || route.groupValues[1] == "reel" || video.isNotBlank()
-                val item = FeedItem(code, image, post.optString("caption"), isReel, video)
+                val timestamp = runCatching { Instant.parse(post.optString("timestamp").replace("+0000", "Z")).epochSecond }.getOrDefault(0)
+                val item = FeedItem(code, image, post.optString("caption"), isReel, video, postedAtSeconds = timestamp)
                 add(item)
                 resolved[item.url.trimEnd('/')] = ParsedInstagramMedia(
                     pk = post.getString("id"), code = code, caption = Caption(item.caption),
                     videoVersions = if (video.isEmpty()) emptyList() else listOf(VideoVersion(url = video)),
                     imageVersions = ImageVersions(listOf(ImageCandidate(image))),
-                    takenAt = runCatching { Instant.parse(post.optString("timestamp").replace("+0000", "Z")).epochSecond }.getOrDefault(0),
+                    takenAt = timestamp,
                     likeCount = post.optInt("likeCount"), commentCount = post.optInt("commentsCount"),
                     owner = Owner(username = name, profile_pic_url = avatar), comments = emptyList()
                 )

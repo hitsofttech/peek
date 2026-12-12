@@ -77,6 +77,8 @@ import com.mustafashakir.peek.ui.instagram.PostOptionsBottomSheet
 import com.mustafashakir.peek.ui.instagram.SettingsBottomSheet
 import com.mustafashakir.peek.ui.instagram.rememberMediaDownloadPolicy
 import com.mustafashakir.peek.ui.instagram.rememberSelectiveMediaDownloader
+import com.mustafashakir.peek.ui.settings.ServiceSettings
+import com.mustafashakir.peek.ui.settings.SettingsSection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -284,7 +286,10 @@ internal fun SocialHome(
     var showActivitySheet by remember { mutableStateOf(false) }
     var showDirectLinksSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var activeServiceSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var optionsPost by remember { mutableStateOf<Pair<Profile, FeedItem>?>(null) }
+    val anyOverlayOpen = showSettingsSheet || activeServiceSection != null || optionsPost != null ||
+        showPeekSheet || showActivitySheet || showDirectLinksSheet
     var discoveryLaunch by remember {
         mutableStateOf<Triple<DiscoverySearchEngine, String, String?>?>(null)
     }
@@ -419,6 +424,7 @@ internal fun SocialHome(
             if (meta.mediaItems.size > 1) meta.mediaItems.mapIndexedNotNull { i, item ->
                 item.videoVariants.firstOrNull()?.let { CarouselVideo(i + 1, item.imageUrl, it.url) }
             } else emptyList(),
+            postedAtSeconds = meta.takenAtEpochSeconds,
         )
         Profile(meta.authorUsername, meta.authorProfilePictureUrl.orEmpty(), emptyList(), meta.authorId, true) to post
     }
@@ -530,6 +536,7 @@ internal fun SocialHome(
                 headerTitleOverride = "@$profile · Reels",
                 onBackOverride = { profileReelsModal = null },
                 followEpoch = followEpoch,
+                overlayOpen = anyOverlayOpen,
             )
         } else {
             InstagramProfileScreen(
@@ -575,6 +582,25 @@ internal fun SocialHome(
     } else {
 
     // Main 5-Tab Instagram Android App Shell
+    // Child routes own their Back behavior. Only expose Android's default exit from Home
+    // after an explicit Back at the top (or one that brought the user to the top).
+    var exitArmed by remember(activeTab, feedFilter) { mutableStateOf(false) }
+    val scrolled by remember { androidx.compose.runtime.derivedStateOf { homeListState.canScrollBackward } }
+    LaunchedEffect(exitArmed, scrolled) {
+        if (exitArmed) {
+            kotlinx.coroutines.delay(3000)
+            exitArmed = false
+        }
+    }
+    BackHandler(enabled = activeTab != InstaTab.HOME || scrolled || !exitArmed) {
+        if (activeTab != InstaTab.HOME) {
+            activeTab = InstaTab.HOME
+        } else {
+            if (scrolled) scope.launch { homeListState.scrollToItem(0) }
+            exitArmed = true
+            Toast.makeText(context, "Press Back again to exit Vista", Toast.LENGTH_SHORT).show()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -621,6 +647,7 @@ internal fun SocialHome(
                     reelsCount = reels.size,
                     mediaPolicy = mediaPolicy,
                     onOpenReelsTab = { activeTab = InstaTab.REELS },
+                    onFacebook = { onPublicPage("https://www.facebook.com/") },
                     onOpenSettings = { showSettingsSheet = true },
                 )
 
@@ -669,6 +696,7 @@ internal fun SocialHome(
                     },
                     onOpenDownloadPreferences = { showSettingsSheet = true },
                     followEpoch = followEpoch,
+                    overlayOpen = anyOverlayOpen,
                 )
 
                 InstaTab.PROFILE, InstaTab.PEEK -> InstagramProfileScreen(
@@ -699,6 +727,7 @@ internal fun SocialHome(
                     onShareUrl = ::shareUrl,
                     onOpenLinkSettings = openLinkSettings,
                     directLinksEnabled = directLinksEnabled,
+                    onOpenUpdates = { activeServiceSection = SettingsSection.GITHUB },
                 )
             }
 
@@ -864,7 +893,12 @@ internal fun SocialHome(
                 Toast.makeText(context, "Cleared local likes & bookmarks", Toast.LENGTH_SHORT).show()
             },
             onOpenLinkSettings = openLinkSettings,
+            onOpenService = { section -> activeServiceSection = section },
         )
+    }
+
+    activeServiceSection?.let { selected ->
+        ServiceSettings(selected) { activeServiceSection = null }
     }
 
     optionsPost?.let { entry ->

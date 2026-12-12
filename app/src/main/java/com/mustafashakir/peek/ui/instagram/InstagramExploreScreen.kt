@@ -68,7 +68,12 @@ import coil3.compose.AsyncImage
 import com.mustafashakir.peek.data.instagram.FeaturedReels
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.Profile
-import com.mustafashakir.peek.data.instagram.PublicAccountSearch
+import androidx.compose.ui.platform.LocalContext
+import com.mustafashakir.peek.data.discovery.DesktopSearch
+import com.mustafashakir.peek.data.discovery.SearchSite
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.mustafashakir.peek.data.instagram.PublicFeed
 import com.mustafashakir.peek.data.instagram.PublicSearchAccount
 import com.mustafashakir.peek.data.instagram.PublishedFeed
@@ -118,17 +123,40 @@ internal fun InstagramExploreScreen(
     val isDirectUrl = com.mustafashakir.peek.ui.navigation.socialDestination(trimmed) != null
     val isValidHandle = PublicFeed.handle.matches(cleanHandle)
 
-    var directoryResults by remember { mutableStateOf<List<PublicSearchAccount>>(emptyList()) }
-    var searchingDirectory by remember { mutableStateOf(false) }
-    LaunchedEffect(trimmed, isDirectUrl) {
-        if (trimmed.length < 2 || isDirectUrl) {
-            directoryResults = emptyList()
+    val context = LocalContext.current
+    val isWebUrl = trimmed.contains("://")
+    var searchRetryNonce by remember(trimmed) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var searchCancelled by remember(trimmed) { mutableStateOf(false) }
+    var searchBlocked by remember(trimmed) { mutableStateOf(false) }
+    var searchSiteLabel by remember(trimmed) { mutableStateOf(DesktopSearch.site(context).label) }
+    var directoryResults by remember(trimmed) { mutableStateOf<List<PublicSearchAccount>>(emptyList()) }
+    var searchingDirectory by remember(trimmed) { mutableStateOf(false) }
+    LaunchedEffect(trimmed, isDirectUrl, context, searchRetryNonce, searchCancelled) {
+        if (trimmed.length < 2 || isDirectUrl || isWebUrl || searchCancelled) {
             searchingDirectory = false
             return@LaunchedEffect
         }
+        searchSiteLabel = DesktopSearch.site(context).label
+        searchBlocked = false
         searchingDirectory = true
-        delay(320)
-        directoryResults = PublicAccountSearch.search(trimmed, limit = 12)
+        delay(480)
+        val outcome = try {
+            DesktopSearch.accountsOutcome(context, trimmed, limit = 12)
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (outcome == null) {
+            directoryResults = emptyList()
+            searchBlocked = true
+        } else {
+            directoryResults = outcome.accounts.distinctBy { it.username.lowercase() }
+            searchBlocked = outcome.blockedOrFailed
+            searchSiteLabel = outcome.siteLabel
+        }
         searchingDirectory = false
     }
 
@@ -213,11 +241,18 @@ internal fun InstagramExploreScreen(
                             onSearch = {
                                 when {
                                     isDirectUrl -> onOpenUrl(trimmed)
+                                    onOpenDiscoveryBrowser != null && trimmed.isNotBlank() -> {
+                                        val engine = when (DesktopSearch.site(context)) {
+                                            SearchSite.BRAVE -> DiscoverySearchEngine.BRAVE
+                                            SearchSite.YAHOO -> DiscoverySearchEngine.YAHOO
+                                            SearchSite.GOOGLE -> DiscoverySearchEngine.GOOGLE_ACCOUNTS
+                                            SearchSite.DDG -> DiscoverySearchEngine.DDG_ACCOUNTS
+                                            SearchSite.BING -> DiscoverySearchEngine.BING_ACCOUNTS
+                                            SearchSite.CUSTOM -> DiscoverySearchEngine.CUSTOM
+                                        }
+                                        onOpenDiscoveryBrowser(engine, trimmed)
+                                    }
                                     isValidHandle -> onOpenUrl("https://www.instagram.com/$cleanHandle/")
-                                    directoryResults.isNotEmpty() ->
-                                        onOpenUrl("https://www.instagram.com/${directoryResults.first().username}/")
-                                    onOpenDiscoveryBrowser != null && trimmed.isNotBlank() ->
-                                        onOpenDiscoveryBrowser(DiscoverySearchEngine.DDG_ACCOUNTS, trimmed)
                                 }
                             },
                         ),
@@ -291,6 +326,14 @@ internal fun InstagramExploreScreen(
                             title = "Open public link",
                             subtitle = trimmed,
                             onClick = { onOpenUrl(trimmed) },
+                        )
+                    }
+                } else if (isWebUrl && onOpenDiscoveryBrowser != null) {
+                    item(key = "desktop_url_jump") {
+                        QuickSearchActionRow(
+                            title = "Open in desktop browser",
+                            subtitle = trimmed,
+                            onClick = { onOpenDiscoveryBrowser(DiscoverySearchEngine.CUSTOM, trimmed) },
                         )
                     }
                 } else if (trimmed.isNotEmpty() && isValidHandle) {
@@ -373,8 +416,8 @@ internal fun InstagramExploreScreen(
                     }
                 }
 
-                // Live Verified Public Directory Account Search Results
-                if (trimmed.length >= 2 && !isDirectUrl) {
+                // Desktop search results are distinct from locally indexed accounts.
+                if (trimmed.length >= 2 && !isDirectUrl && !isWebUrl) {
                     if (searchingDirectory) {
                         item(key = "directory_loading") {
                             Row(
@@ -390,16 +433,57 @@ internal fun InstagramExploreScreen(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
-                                    text = "Searching public account directory for \"$trimmed\"…",
+                                    text = "Searching $searchSiteLabel desktop pages for \"$trimmed\"…",
                                     color = colors.textSecondary,
                                     style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Cancel",
+                                    color = colors.accentBlue,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) {
+                                            searchCancelled = true
+                                            searchingDirectory = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    } else if (searchCancelled) {
+                        item(key = "directory_cancelled") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Desktop search cancelled.",
+                                    color = colors.textSecondary,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 13.sp),
+                                )
+                                Text(
+                                    text = "Search again",
+                                    color = colors.accentBlue,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) {
+                                            searchCancelled = false
+                                            searchRetryNonce++
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
                         }
                     } else if (directoryResults.isNotEmpty()) {
                         item(key = "directory_header") {
                             Text(
-                                text = "Public directory results (${directoryResults.size})",
+                                text = "Accounts found on the web (${directoryResults.size})",
                                 color = colors.textPrimary,
                                 style = TextStyle(fontFamily = Inter, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -410,11 +494,55 @@ internal fun InstagramExploreScreen(
                                 name = result.username,
                                 avatarUrl = profiles[result.username]?.avatar?.ifBlank { null }
                                     ?: result.avatarUrl.ifBlank { null },
-                                subtitle = "${result.displayName} · ${result.description}",
+                                subtitle = listOf(result.displayName, result.description)
+                                    .filter { it.isNotBlank() }.joinToString(" · "),
                                 isFollowing = result.username in follows,
                                 onOpenProfile = { onOpenUrl("https://www.instagram.com/${result.username}/") },
                                 onToggleFollow = { onToggleFollow(result.username) },
                             )
+                        }
+                    } else {
+                        item(key = "desktop_empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (searchBlocked) {
+                                        "$searchSiteLabel blocked or couldn’t load automated desktop results. Open the desktop browser or try another search site in Recommendations."
+                                    } else {
+                                        "No account links found on $searchSiteLabel for \"$trimmed\". Try another desktop site or open the browser."
+                                    },
+                                    color = colors.textSecondary,
+                                    fontSize = 13.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "Retry",
+                                        color = colors.accentBlue,
+                                        style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(role = Role.Button) { searchRetryNonce++ }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                    if (onOpenDiscoveryBrowser != null) {
+                                        Text(
+                                            text = "Open desktop browser",
+                                            color = colors.accentBlue,
+                                            style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable(role = Role.Button) {
+                                                    onOpenDiscoveryBrowser(DiscoverySearchEngine.GOOGLE_ACCOUNTS, trimmed)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -859,7 +987,7 @@ private fun WebDiscoveryHubCard(
                     style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                 )
                 Text(
-                    text = "Search Google, DuckDuckGo, or IG Desktop · 1-tap click or import all Reels",
+                    text = "Desktop search · Find Instagram links on any HTTPS site",
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -905,6 +1033,9 @@ private fun WebDiscoveryHubCard(
                     primary = false,
                     onClick = { onOpenEngine(DiscoverySearchEngine.DDG_REELS) },
                 )
+            }
+            items(listOf(DiscoverySearchEngine.BRAVE, DiscoverySearchEngine.YAHOO, DiscoverySearchEngine.CUSTOM)) { engine ->
+                DiscoveryLaunchPill(label = engine.label, primary = false, onClick = { onOpenEngine(engine) })
             }
             if (onBatchPaste != null) {
                 item(key = "btn_multi_paste") {

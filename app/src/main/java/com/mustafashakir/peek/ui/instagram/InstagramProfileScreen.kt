@@ -104,6 +104,7 @@ internal fun InstagramProfileScreen(
     onOpenDiscoveryBrowser: ((DiscoverySearchEngine) -> Unit)? = null,
     onCopyLink: ((String) -> Unit)? = null,
     onDownloadReelItem: ((FeedItem) -> Unit)? = null,
+    onOpenUpdates: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
@@ -525,7 +526,10 @@ internal fun InstagramProfileScreen(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ProfileActionButton("Video history", false, onVideos, Modifier.weight(1f))
-                            ProfileActionButton("Facebook pages", false, { onPublicPage("https://www.facebook.com/") }, Modifier.weight(1f))
+                            ProfileActionButton("Facebook", false, { onPublicPage("https://www.facebook.com/") }, Modifier.weight(1f))
+                            if (onOpenUpdates != null) {
+                                ProfileActionButton("Updates", false, onOpenUpdates, Modifier.weight(1f))
+                            }
                         }
                     }
                     // Highlights-style Quick Accounts Strip

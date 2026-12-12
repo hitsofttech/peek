@@ -1,5 +1,6 @@
 package com.mustafashakir.peek.ui.facebook
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -329,12 +330,14 @@ internal fun FacebookPostCard(
     onSetReaction: (FacebookReaction?) -> Unit,
     onToggleSave: () -> Unit,
     onOpenDetails: () -> Unit,
+    onPlay: () -> Unit,
     onOpenWeb: () -> Unit,
     onShare: () -> Unit,
     onDownloadVideo: (() -> Unit)? = null,
 ) {
     var expanded by remember(post.id) { mutableStateOf(false) }
     var showReactionTray by remember(post.id) { mutableStateOf(false) }
+    BackHandler(enabled = showReactionTray) { showReactionTray = false }
 
     Column(
         modifier = Modifier
@@ -385,7 +388,7 @@ internal fun FacebookPostCard(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    if (!isFollowing) {
+                    if (!isFollowing && post.pageHandle.isNotBlank()) {
                         Text(
                             text = "·",
                             color = palette.textSecondary,
@@ -404,9 +407,9 @@ internal fun FacebookPostCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "${post.publishedLabel} · ${post.sourceBadge} ·",
+                        text = "${post.publicationTime} · ${post.sourceBadge}",
                         color = palette.textSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
                     )
@@ -485,14 +488,14 @@ internal fun FacebookPostCard(
         }
 
         // Edge-to-Edge Media Container
-        if (post.imageUrl.isNotBlank()) {
+        if (post.imageUrl.isNotBlank() || post.videoUrl.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(if (post.videoUrl.isNotBlank()) 16f / 10f else 1.25f)
                     .background(palette.pillBg)
-                    .clickable(role = Role.Button, onClick = onOpenDetails),
+                    .clickable(role = Role.Button, onClick = if (post.videoUrl.isNotBlank()) onPlay else onOpenDetails),
                 contentAlignment = Alignment.Center,
             ) {
                 ShimmerBox(Modifier.fillMaxSize())

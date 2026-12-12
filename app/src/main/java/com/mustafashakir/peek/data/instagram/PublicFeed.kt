@@ -32,6 +32,7 @@ internal data class FeedItem(
     val video: String,
     val children: List<CarouselVideo> = emptyList(),
     val linkOverride: String = "",
+    val postedAtSeconds: Long = 0L,
 ) {
     val url get() = linkOverride.ifBlank { "https://www.instagram.com/" + (if (reel) "reel/" else "p/") + code + "/" }
 
@@ -50,6 +51,7 @@ internal data class FeedItem(
                     reel = true,
                     video = child.video,
                     linkOverride = "$basePostUrl?img_index=${child.position}",
+                    postedAtSeconds = postedAtSeconds,
                 )
             }
         }
@@ -64,7 +66,14 @@ internal data class Story(
     val expiresAtSeconds: Long = 0,
     val isHighlight: Boolean = false,
     val caption: String = "",
-)
+    val sourceUrl: String = "",
+    val isVideo: Boolean = video.isNotBlank(),
+    val postedAtSeconds: Long = 0L,
+) {
+    fun permalink(owner: String) = sourceUrl.ifBlank {
+        if (isHighlight) "https://www.instagram.com/$owner/" else "https://www.instagram.com/stories/$owner/$id/"
+    }
+}
 
 internal object FollowedStoryBuilder {
     /**
@@ -83,23 +92,28 @@ internal object FollowedStoryBuilder {
         val normalizedFollows = follows.map { it.lowercase() }.toSet()
         val normalizedFocus = focusOwner?.lowercase()
         val byOwner = feed.groupBy { it.first.name.lowercase() }
+        val now = System.currentTimeMillis() / 1000
         return buildMap {
             for (name in names) {
                 val key = name.lowercase()
                 val live = liveStories[name].orEmpty().ifEmpty { liveStories[key].orEmpty() }
+                    .filter { it.expiresAtSeconds <= 0 || it.expiresAtSeconds > now }
                 if (live.isNotEmpty()) {
                     put(name, live)
                     continue
                 }
                 if (key in normalizedFollows || key == normalizedFocus) {
                     val publicItems = byOwner[key].orEmpty()
+                        .sortedByDescending { it.second.postedAtSeconds }
+                        .asSequence()
                         .flatMap { (author, post) ->
                             val expanded = post.expandReels(author)
                             if (expanded.isNotEmpty()) expanded else listOf(author to post)
                         }
-                        .filter { (_, item) -> item.image.isNotBlank() || item.video.isNotBlank() }
+                        .filter { (_, item) -> item.reel || item.image.isNotBlank() || item.video.isNotBlank() }
                         .distinctBy { (_, item) -> item.code }
                         .take(maxHighlightsPerAccount)
+                        .toList()
                     if (publicItems.isNotEmpty()) {
                         put(
                             name,
@@ -111,6 +125,9 @@ internal object FollowedStoryBuilder {
                                     expiresAtSeconds = 0L,
                                     isHighlight = true,
                                     caption = item.caption,
+                                    sourceUrl = item.url,
+                                    isVideo = item.reel || item.video.isNotBlank(),
+                                    postedAtSeconds = item.postedAtSeconds,
                                 )
                             },
                         )
@@ -255,9 +272,16 @@ internal object PublicFeed {
                 if (author != null && author.text("username").let { it.isNotBlank() && !it.equals(name, true) }) continue
                 val item = post.asFeedItem() ?: continue
                 val old = all[item.code]
-                if (old == null || item.children.size > old.children.size || (old.video.isEmpty() && item.video.isNotEmpty())) {
-                    all[item.code] = item
-                    updates += item
+                if (old == null || item.children.size > old.children.size || (old.video.isEmpty() && item.video.isNotEmpty()) ||
+                    (old.postedAtSeconds == 0L && item.postedAtSeconds > 0)) {
+                    val merged = if (old == null) item else item.copy(
+                        video = item.video.ifBlank { old.video },
+                        image = item.image.ifBlank { old.image },
+                        children = item.children.ifEmpty { old.children },
+                        postedAtSeconds = item.postedAtSeconds.takeIf { it > 0 } ?: old.postedAtSeconds,
+                    )
+                    all[item.code] = merged
+                    updates += merged
                 }
             }
             if (updates.isNotEmpty()) onPage(profile.copy(items = updates))
@@ -326,7 +350,9 @@ internal object PublicFeed {
             val image = item.preview()
             val video = item.playable()
             if (key.isBlank() || (image.isEmpty() && video.isEmpty())) throw Restricted()
-            stories += Story(key, image, video, expires)
+            stories += Story(key, image, video, expires,
+                isVideo = item.optInt("media_type") == 2 || video.isNotBlank(),
+                postedAtSeconds = takenAt)
         }
         stories.distinctBy { it.id }
     }
@@ -357,7 +383,8 @@ private fun JSONObject.asFeedItem(): FeedItem? {
             return@mapNotNull null
         CarouselVideo(i + 1, child.preview(), video)
     }
-    return FeedItem(code, preview(), caption, reel && count == 0, if (count == 0) playable() else "", children)
+    return FeedItem(code, preview(), caption, reel && count == 0, if (count == 0) playable() else "", children,
+        postedAtSeconds = optLong("taken_at").takeIf { it > 0 } ?: optLong("taken_at_timestamp"))
 }
 
 internal fun JSONObject.timeline(name: String): Pair<Profile, Boolean>? {

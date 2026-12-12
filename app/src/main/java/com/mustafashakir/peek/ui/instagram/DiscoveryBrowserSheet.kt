@@ -7,10 +7,14 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import android.webkit.CookieManager
+import com.mustafashakir.peek.data.discovery.DesktopSearch
+import java.net.URI
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.layout.imePadding
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
+import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -106,8 +110,12 @@ internal enum class DiscoverySearchEngine(val label: String) {
     GOOGLE_REELS("Google Reels"),
     GOOGLE_ACCOUNTS("Google Accounts"),
     BING_REELS("Bing Reels"),
+    BING_ACCOUNTS("Bing Accounts"),
     DDG_REELS("DDG Reels"),
     DDG_ACCOUNTS("DDG Accounts"),
+    BRAVE("Brave"),
+    YAHOO("Yahoo"),
+    CUSTOM("Custom site"),
 }
 
 private enum class LinkTapBehavior(val label: String) {
@@ -116,23 +124,40 @@ private enum class LinkTapBehavior(val label: String) {
     BROWSE_PAGE("Browse Page"),
 }
 
+private fun safeDesktopUrl(value: String): String? {
+    val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", true) || uri.host.isNullOrBlank() || uri.rawUserInfo != null ||
+        uri.port !in -1..65535 || uri.port == 0) return null
+    return uri.toASCIIString()
+}
+
 internal fun buildDiscoverySearchUrl(
     engine: DiscoverySearchEngine,
     rawQuery: String,
     ownerHint: String? = null,
+    customTemplate: String = "",
 ): String {
     val trimmed = rawQuery.trim()
-    if (trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("http://", ignoreCase = true)
-    ) {
-        return InstagramDiscoveryParser.unwrapInstagramUrl(trimmed)
-            ?: ("https://" + trimmed.removePrefix("https://").removePrefix("http://"))
+    if (trimmed.contains("://")) return safeDesktopUrl(trimmed).orEmpty()
+    if (engine == DiscoverySearchEngine.CUSTOM) {
+        val template = customTemplate.trim()
+        if ("{query}" in template) {
+            val authority = template.substringAfter("://").takeWhile { it !in "/?#" }
+            if ("{query}" in authority || trimmed.isBlank()) return ""
+        }
+        val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        return safeDesktopUrl(template.replace("{query}", encoded)).orEmpty()
     }
     val effectiveTopic = trimmed.ifBlank { ownerHint?.removePrefix("@").orEmpty() }.ifBlank { "nasa" }
     val cleanHandle = effectiveTopic.removePrefix("@").trim().lowercase()
     val enc = { text: String -> URLEncoder.encode(text, StandardCharsets.UTF_8.name()) }
 
     return when (engine) {
+        DiscoverySearchEngine.BRAVE ->
+            "https://search.brave.com/search?q=${enc("site:instagram.com $effectiveTopic")}"
+        DiscoverySearchEngine.YAHOO ->
+            "https://search.yahoo.com/search?p=${enc("site:instagram.com $effectiveTopic")}"
+        DiscoverySearchEngine.CUSTOM -> error("Custom URL was already handled")
         DiscoverySearchEngine.DDG_REELS ->
             "https://duckduckgo.com/?q=${enc("site:instagram.com reel $effectiveTopic")}"
         DiscoverySearchEngine.DDG_ACCOUNTS ->
@@ -143,6 +168,8 @@ internal fun buildDiscoverySearchUrl(
             "https://www.google.com/search?q=${enc("site:instagram.com $effectiveTopic")}"
         DiscoverySearchEngine.BING_REELS ->
             "https://www.bing.com/search?q=${enc("site:instagram.com/reel $effectiveTopic")}"
+        DiscoverySearchEngine.BING_ACCOUNTS ->
+            "https://www.bing.com/search?q=${enc("site:instagram.com $effectiveTopic")}"
         DiscoverySearchEngine.IG_DESKTOP -> {
             if (PublicFeed.handle.matches(cleanHandle)) {
                 "https://www.instagram.com/$cleanHandle/reels/"
@@ -178,12 +205,17 @@ internal fun DiscoveryBrowserDialog(
     val scope = rememberCoroutineScope()
     val library = (context.applicationContext as? PeekApplication)?.library
 
-    var activeEngine by rememberSaveable { mutableStateOf(initialEngine) }
-    var searchInput by rememberSaveable {
-        mutableStateOf(initialQuery.ifBlank { ownerHint.orEmpty() })
+    val focus = LocalFocusManager.current
+    val initialTemplate = initialQuery.contains("://") &&
+        (initialQuery.contains("{query}") || initialEngine == DiscoverySearchEngine.CUSTOM)
+    var activeEngine by rememberSaveable {
+        mutableStateOf(if (initialTemplate) DiscoverySearchEngine.CUSTOM else initialEngine)
     }
-    var desktopUa by rememberSaveable {
-        mutableStateOf(initialEngine == DiscoverySearchEngine.IG_DESKTOP)
+    var searchInput by rememberSaveable {
+        mutableStateOf(if (initialTemplate) "" else initialQuery.ifBlank { ownerHint.orEmpty() })
+    }
+    var customTemplate by rememberSaveable {
+        mutableStateOf(if (initialTemplate) initialQuery else DesktopSearch.template(context))
     }
     var tapBehavior by rememberSaveable {
         mutableStateOf(
@@ -192,12 +224,15 @@ internal fun DiscoveryBrowserDialog(
         )
     }
     var targetUrl by rememberSaveable {
-        mutableStateOf(buildDiscoverySearchUrl(initialEngine, initialQuery, ownerHint))
+        mutableStateOf(buildDiscoverySearchUrl(activeEngine, searchInput, ownerHint, customTemplate))
     }
     var currentBrowserUrl by remember { mutableStateOf(targetUrl) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var loadingProgress by remember { mutableIntStateOf(15) }
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(targetUrl.isNotBlank()) }
+    var pageEpoch by remember { mutableIntStateOf(0) }
+    var addressExpanded by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     var scanResult by remember { mutableStateOf(DiscoveryScanResult(emptyList(), emptyList())) }
     var importedCodes by remember { mutableStateOf(emptySet<String>()) }
@@ -223,9 +258,18 @@ internal fun DiscoveryBrowserDialog(
 
     fun runDomScan(view: WebView?) {
         val wv = view ?: webViewRef ?: return
-        wv.evaluateJavascript(DOM_LINK_SCAN_SCRIPT) { encoded ->
+        if (wv !== webViewRef || targetUrl.isBlank()) return
+        val epoch = pageEpoch
+        val url = wv.url ?: return
+        if (url != currentBrowserUrl) return
+        wv.evaluateJavascript(DesktopSearch.SCAN_JS) { encoded ->
+            if (epoch != pageEpoch || webViewRef !== wv || wv.url != url || currentBrowserUrl != url) return@evaluateJavascript
             val raw = DesktopWebProfileLoader.decodeJsString(encoded) ?: return@evaluateJavascript
-            val parsed = InstagramDiscoveryParser.parseDomScanJson(raw, defaultOwner = ownerHint)
+            val source = runCatching { org.json.JSONObject(raw).optString("pageUrl") }.getOrNull()
+            if (source != url) return@evaluateJavascript
+            val parsed = runCatching {
+                InstagramDiscoveryParser.parseDomScanJson(raw, defaultOwner = ownerHint)
+            }.getOrNull() ?: return@evaluateJavascript
             // Merge with previously found items on the current session page so scrolling accumulates Reels!
             val mergedAccounts = (scanResult.accounts + parsed.accounts)
                 .distinctBy { it.username.lowercase() }
@@ -235,14 +279,33 @@ internal fun DiscoveryBrowserDialog(
         }
     }
 
-    fun navigateToEngine(engine: DiscoverySearchEngine, queryText: String = searchInput) {
-        activeEngine = engine
-        if (engine == DiscoverySearchEngine.IG_DESKTOP) {
-            desktopUa = true
-            tapBehavior = LinkTapBehavior.BROWSE_PAGE
-        }
+    fun resetPage(url: String) {
+        pageEpoch++
+        currentBrowserUrl = url
+        loadError = null
+        loadingProgress = 0
+        isLoading = url.isNotEmpty()
         scanResult = DiscoveryScanResult(emptyList(), emptyList())
-        targetUrl = buildDiscoverySearchUrl(engine, queryText, ownerHint)
+    }
+
+    fun navigateToEngine(engine: DiscoverySearchEngine, queryText: String = searchInput) {
+        if (queryText.contains("://") && queryText.contains("{query}")) {
+            activeEngine = DiscoverySearchEngine.CUSTOM
+            customTemplate = queryText
+            searchInput = ""
+            return
+        }
+        activeEngine = engine
+        val url = buildDiscoverySearchUrl(engine, queryText, ownerHint, customTemplate)
+        if (url.isEmpty()) {
+            Toast.makeText(context, "Use an HTTPS address. Templates with {query} need a search term.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (engine == DiscoverySearchEngine.IG_DESKTOP) tapBehavior = LinkTapBehavior.BROWSE_PAGE
+        focus.clearFocus()
+        resetPage(url)
+        webViewRef = null
+        targetUrl = url
         reloadNonce++
     }
 
@@ -310,7 +373,10 @@ internal fun DiscoveryBrowserDialog(
         }
     }
 
-    BackHandler(onBack = onDismiss)
+    BackHandler {
+        val view = webViewRef
+        if (view?.canGoBack() == true) view.goBack() else onDismiss()
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -321,7 +387,7 @@ internal fun DiscoveryBrowserDialog(
                 .fillMaxSize()
                 .background(colors.background)
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding().imePadding(),
         ) {
                 // Top Search / URL Bar
                 Row(
@@ -388,11 +454,7 @@ internal fun DiscoveryBrowserDialog(
                                 cursorBrush = SolidColor(colors.accentBlue),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        scanResult = DiscoveryScanResult(emptyList(), emptyList())
-                                        targetUrl = buildDiscoverySearchUrl(activeEngine, searchInput, ownerHint)
-                                        reloadNonce++
-                                    },
+                                    onSearch = { navigateToEngine(activeEngine) },
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -409,47 +471,34 @@ internal fun DiscoveryBrowserDialog(
                         }
                     }
 
-                    // Desktop UA Toggle
-                    Box(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (desktopUa) colors.accentBlueContainer else colors.surfaceVariant)
-                            .clickable(role = Role.Button) {
-                                desktopUa = !desktopUa
-                                reloadNonce++
-                            }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DesktopWindows,
-                                contentDescription = "Toggle Desktop Mode",
-                                tint = if (desktopUa) colors.accentBlue else colors.textSecondary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = if (desktopUa) "Desktop" else "Mobile",
-                                color = if (desktopUa) colors.accentBlue else colors.textSecondary,
-                                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                            )
-                        }
-                    }
+                    Text(
+                        "Go",
+                        color = colors.accentBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { navigateToEngine(activeEngine) }
+                            .padding(9.dp),
+                    )
 
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { reloadNonce++ }
-                            .semantics { contentDescription = "Reload discovery page" },
+                            .clickable(role = Role.Button) {
+                                if (isLoading) {
+                                    webViewRef?.stopLoading()
+                                    isLoading = false
+                                } else {
+                                    webViewRef?.reload() ?: navigateToEngine(activeEngine)
+                                }
+                            }
+                            .semantics {
+                                contentDescription = if (isLoading) "Cancel loading" else "Reload discovery page"
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
+                            imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                             contentDescription = null,
                             tint = colors.textPrimary,
                             modifier = Modifier.size(19.dp),
@@ -468,7 +517,15 @@ internal fun DiscoveryBrowserDialog(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (selected) colors.textPrimary else colors.surfaceVariant)
-                                .clickable(role = Role.Button) { navigateToEngine(engine) }
+                                .clickable(role = Role.Button) {
+                                    if (engine == DiscoverySearchEngine.CUSTOM) {
+                                        activeEngine = engine
+                                        if (searchInput.contains("://")) {
+                                            customTemplate = searchInput
+                                            searchInput = ""
+                                        }
+                                    } else navigateToEngine(engine)
+                                }
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                         ) {
                             Text(
@@ -477,6 +534,40 @@ internal fun DiscoveryBrowserDialog(
                                 style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                             )
                         }
+                    }
+                }
+
+                if (activeEngine == DiscoverySearchEngine.CUSTOM) {
+                    BasicTextField(
+                        value = customTemplate,
+                        onValueChange = { customTemplate = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontFamily = Inter, fontSize = 13.sp, color = colors.textPrimary),
+                        cursorBrush = SolidColor(colors.accentBlue),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { navigateToEngine(activeEngine) }),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp)).background(colors.surfaceVariant).padding(10.dp)
+                            .semantics { contentDescription = "HTTPS search URL or template with {query}" },
+                        decorationBox = { field ->
+                            if (customTemplate.isBlank()) Text(
+                                "https://example.org/search?q={query}", color = colors.textSecondary, fontSize = 13.sp,
+                            )
+                            field()
+                        },
+                    )
+                }
+                if (currentBrowserUrl.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { addressExpanded = !addressExpanded }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.Rounded.DesktopWindows, "Desktop browser", tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                        Text("Desktop", color = colors.accentBlue, fontSize = 12.sp)
+                        Text(currentBrowserUrl, color = colors.textSecondary, fontSize = 12.sp,
+                            maxLines = if (addressExpanded) 4 else 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -579,12 +670,19 @@ internal fun DiscoveryBrowserDialog(
                         .fillMaxWidth()
                         .clipToBounds(),
                 ) {
-                    key(targetUrl, desktopUa, reloadNonce) {
+                    if (targetUrl.isBlank()) {
+                        Text(
+                            text = if (activeEngine == DiscoverySearchEngine.CUSTOM)
+                                "Enter an HTTPS page or a template with {query}. Use the top field for your search term, then tap Go."
+                            else "Enter an HTTPS address or a search term.",
+                            modifier = Modifier.align(Alignment.Center).padding(28.dp),
+                            color = colors.textSecondary, fontSize = 14.sp,
+                        )
+                    } else key(targetUrl, reloadNonce) {
                         val mainHandler = remember { Handler(Looper.getMainLooper()) }
                         DisposableEffect(Unit) {
                             onDispose {
                                 mainHandler.removeCallbacksAndMessages(null)
-                                webViewRef = null
                             }
                         }
 
@@ -603,37 +701,23 @@ internal fun DiscoveryBrowserDialog(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                     )
                                     webViewRef = this
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = true
-                                        useWideViewPort = true
-                                        loadWithOverviewMode = true
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        setSupportZoom(true)
-                                        builtInZoomControls = true
-                                        displayZoomControls = false
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        userAgentString = if (desktopUa) {
-                                            DesktopWebProfileLoader.DESKTOP_CHROME_USER_AGENT
-                                        } else {
-                                            userAgentString.replace("; wv)", ")")
-                                        }
-                                    }
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-
-                                    setOnScrollChangeListener { view, _, _, _, _ ->
-                                        mainHandler.removeCallbacksAndMessages("scroll_scan")
+                                    DesktopSearch.configure(this)
+                                    fun scheduleScan(delay: Long, token: String) {
+                                        val epoch = pageEpoch
                                         mainHandler.postAtTime(
-                                            { runDomScan(view as? WebView) },
-                                            "scroll_scan",
-                                            android.os.SystemClock.uptimeMillis() + 900L,
+                                            { if (epoch == pageEpoch && this === webViewRef) runDomScan(this) },
+                                            token, android.os.SystemClock.uptimeMillis() + delay,
                                         )
+                                    }
+
+                                    setOnScrollChangeListener { _, _, _, _, _ ->
+                                        mainHandler.removeCallbacksAndMessages("scroll_scan")
+                                        scheduleScan(750L, "scroll_scan")
                                     }
 
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                            if (view !== webViewRef) return
                                             loadingProgress = newProgress
                                             if (newProgress >= 95) isLoading = false
                                         }
@@ -646,11 +730,8 @@ internal fun DiscoveryBrowserDialog(
                                         ): Boolean {
                                             if (!request.isForMainFrame) return false
                                             val raw = request.url.toString()
-                                            val scheme = request.url.scheme.orEmpty().lowercase()
-                                            if (scheme != "https" && scheme != "http") {
-                                                // Block instagram:// or intent:// hijack links safely
-                                                return true
-                                            }
+                                            if (view !== webViewRef || safeDesktopUrl(raw) == null) return true
+                                            if (!request.hasGesture()) return false
                                             val unwrappedIg = InstagramDiscoveryParser.unwrapInstagramUrl(raw)
                                             if (unwrappedIg != null && tapBehavior != LinkTapBehavior.BROWSE_PAGE) {
                                                 val single = InstagramDiscoveryParser.classifySingleUrl(
@@ -671,7 +752,7 @@ internal fun DiscoveryBrowserDialog(
                                                         onDismiss()
                                                         onOpenInVista("https://www.instagram.com/$handle/")
                                                     } else {
-                                                        if (handle !in follows) onToggleFollow(handle)
+                                                        dockExpanded = true
                                                         val mergedAcc = (scanResult.accounts + single.accounts)
                                                             .distinctBy { it.username }
                                                         scanResult = scanResult.copy(accounts = mergedAcc)
@@ -687,17 +768,47 @@ internal fun DiscoveryBrowserDialog(
                                             url: String,
                                             favicon: Bitmap?,
                                         ) {
-                                            isLoading = true
-                                            currentBrowserUrl = url
+                                            if (view !== webViewRef) return
+                                            mainHandler.removeCallbacksAndMessages(null)
+                                            resetPage(url)
+                                        }
+
+                                        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                            if (view !== webViewRef || url == currentBrowserUrl || view.url != url) return
+                                            mainHandler.removeCallbacksAndMessages(null)
+                                            resetPage(url)
+                                            isLoading = view.progress < 95
+                                            scheduleScan(700L, "history")
+                                            scheduleScan(2300L, "history")
                                         }
 
                                         override fun onPageFinished(view: WebView, url: String) {
+                                            if (view !== webViewRef || view.url != url || currentBrowserUrl != url) return
                                             isLoading = false
-                                            currentBrowserUrl = url
+                                            if (loadError != null) return
+                                            view.evaluateJavascript(DesktopSearch.VIEWPORT_JS, null)
                                             runDomScan(view)
-                                            mainHandler.postDelayed({ runDomScan(view) }, 1200L)
-                                            mainHandler.postDelayed({ runDomScan(view) }, 2800L)
-                                            mainHandler.postDelayed({ runDomScan(view) }, 4800L)
+                                            for (wait in listOf(1200L, 2800L, 4800L)) scheduleScan(wait, "page")
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView, request: WebResourceRequest, error: WebResourceError,
+                                        ) {
+                                            if (!request.isForMainFrame || view !== webViewRef || request.url.toString() != currentBrowserUrl) return
+                                            pageEpoch++
+                                            isLoading = false
+                                            loadError = "Could not load this page. Tap to retry."
+                                        }
+
+                                        override fun onReceivedHttpError(
+                                            view: WebView,
+                                            request: WebResourceRequest,
+                                            errorResponse: WebResourceResponse,
+                                        ) {
+                                            if (!request.isForMainFrame || view !== webViewRef || errorResponse.statusCode < 400) return
+                                            pageEpoch++
+                                            isLoading = false
+                                            loadError = "Page returned HTTP ${errorResponse.statusCode}. Tap to retry or choose another search site."
                                         }
                                     }
                                     loadUrl(targetUrl)
@@ -707,11 +818,21 @@ internal fun DiscoveryBrowserDialog(
                             },
                             onRelease = { frame ->
                                 val child = frame.getChildAt(0) as? WebView
+                                if (webViewRef === child) {
+                                    webViewRef = null
+                                    pageEpoch++
+                                }
+                                mainHandler.removeCallbacksAndMessages(null)
+                                child?.setOnScrollChangeListener(null)
                                 child?.stopLoading()
                                 frame.removeAllViews()
                                 child?.destroy()
                             },
                         )
+                    }
+                    loadError?.let { message ->
+                        Text(message, color = colors.textPrimary, modifier = Modifier.align(Alignment.Center)
+                            .background(colors.surfaceVariant).clickable { webViewRef?.reload() }.padding(16.dp))
                     }
                 }
 
@@ -1055,40 +1176,3 @@ private fun DiscoveryAutomationDock(
     }
 }
 
-private val DOM_LINK_SCAN_SCRIPT = """
-    (function() {
-        try {
-            var links = [];
-            var nodes = document.querySelectorAll('a[href]');
-            for (var i = 0; i < nodes.length && links.length < 220; i++) {
-                var a = nodes[i];
-                var href = a.href || a.getAttribute('href') || '';
-                if (!href) continue;
-                if (href.toLowerCase().indexOf('instagram.com') === -1 &&
-                    href.toLowerCase().indexOf('instagr.am') === -1 &&
-                    (window.location.hostname.indexOf('instagram.com') === -1 || href.indexOf('/') !== 0)) {
-                    continue;
-                }
-                var fullHref = href.indexOf('/') === 0 ? (window.location.origin + href) : href;
-                var imgEl = a.querySelector('img');
-                var imgSrc = imgEl ? (imgEl.currentSrc || imgEl.getAttribute('src') || '') : '';
-                var text = (imgEl ? (imgEl.getAttribute('alt') || '') : '') ||
-                    a.getAttribute('aria-label') ||
-                    a.innerText ||
-                    '';
-                links.push({
-                    href: fullHref,
-                    text: text.replace(/\s+/g, ' ').trim().slice(0, 180),
-                    img: imgSrc
-                });
-            }
-            return JSON.stringify({
-                pageUrl: window.location ? window.location.href : '',
-                pageTitle: document.title || '',
-                links: links
-            });
-        } catch (e) {
-            return JSON.stringify({ pageUrl: '', links: [] });
-        }
-    })();
-""".trimIndent()
