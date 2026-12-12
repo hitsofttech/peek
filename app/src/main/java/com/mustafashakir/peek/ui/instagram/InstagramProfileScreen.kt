@@ -90,10 +90,15 @@ internal fun InstagramProfileScreen(
     onOpenLinkSettings: (() -> Unit)?,
     onVideos: () -> Unit = {},
     onPublicPage: (String) -> Unit = {},
+    onWatchAccountReels: ((List<Pair<Profile, FeedItem>>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
     var selectedTab by rememberSaveable(viewedProfileName) { mutableIntStateOf(0) }
+    val reelsOnly = remember(profilePosts) {
+        profilePosts.flatMap { (author, post) -> post.expandReels(author) }
+            .distinctBy { it.second.code }
+    }
 
     Column(
         modifier = modifier
@@ -126,8 +131,7 @@ internal fun InstagramProfileScreen(
                 if (viewedProfileName != null) {
                     val username = viewedProfileName
                     val hasLiveStory = stories[username].orEmpty().isNotEmpty()
-                    val isFollowing = username in follows
-                    val reelsOnly = profilePosts.filter { it.second.reel }
+                    val isFollowing = username.lowercase() in follows
 
                     item(key = "public_header") {
                         ProfileHeaderSection(
@@ -189,7 +193,35 @@ internal fun InstagramProfileScreen(
                     }
 
                     item(key = "account_videos") {
-                        ProfileActionButton("Video links", false, onVideos, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (reelsOnly.isNotEmpty() && onWatchAccountReels != null) {
+                                ProfileActionButton(
+                                    label = "Reels (${reelsOnly.size})",
+                                    primary = true,
+                                    onClick = { onWatchAccountReels(reelsOnly) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (hasLiveStory) {
+                                ProfileActionButton(
+                                    label = "View Story",
+                                    primary = false,
+                                    onClick = { onOpenStory(username) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            ProfileActionButton(
+                                label = "Video links",
+                                primary = false,
+                                onClick = onVideos,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     item(key = "public_tabs") {
                         ProfileTabStrip(

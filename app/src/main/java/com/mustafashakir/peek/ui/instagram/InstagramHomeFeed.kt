@@ -30,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import com.mustafashakir.peek.data.media.MediaDownloadPolicy
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -102,6 +104,10 @@ internal fun InstagramHomeFeed(
     onToggleSave: (String) -> Unit,
     onShareUrl: (String) -> Unit,
     onOpenPostOptions: (Pair<Profile, FeedItem>) -> Unit,
+    reelsCount: Int = 0,
+    mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
+    onOpenReelsTab: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
@@ -161,6 +167,82 @@ internal fun InstagramHomeFeed(
                         onOpenStory = onOpenStory,
                         onOpenProfile = { name -> onOpenUrl("https://www.instagram.com/$name/") },
                     )
+                }
+
+                if (onOpenReelsTab != null) {
+                    val liveStoryCount = stories.values.sumOf { it.size }
+                    item(key = "stories_reels_bar") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.background)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.surfaceVariant)
+                                    .clickable(role = Role.Button, onClick = onOpenReelsTab)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                IgReelsIcon(selected = false, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = if (reelsCount > 0) "Reels ($reelsCount)" else "Watch Reels",
+                                    color = colors.textPrimary,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                            val firstLiveOwner = names.firstOrNull { stories[it].orEmpty().isNotEmpty() }
+                            if (firstLiveOwner != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accentBlueContainer)
+                                        .clickable(role = Role.Button) { onOpenStory(firstLiveOwner) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "Stories ($liveStoryCount)",
+                                        color = colors.accentBlue,
+                                        style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (onOpenSettings != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surfaceVariant)
+                                        .clickable(role = Role.Button, onClick = onOpenSettings)
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "Download preferences",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = mediaPolicy.scope.label.replace("Selected ", ""),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    }
                 }
 
                 val restricted = follows.filter { profiles[it]?.message != null }

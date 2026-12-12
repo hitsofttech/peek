@@ -219,8 +219,16 @@ private fun normalizedMimeType(contentType: String?, kind: RemoteMediaKind): Str
     }
 }
 
+private const val VISTA_MEDIA_USER_AGENT = "Vista/1.2.1 (Android; https://github.com/hitsofttech/peek)"
+
 private fun defaultHttpClient(): OkHttpClient =
     OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("User-Agent", VISTA_MEDIA_USER_AGENT)
+                .build()
+            chain.proceed(request)
+        }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)

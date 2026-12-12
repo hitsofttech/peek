@@ -29,22 +29,32 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.mustafashakir.peek.data.media.DownloadScope
+import com.mustafashakir.peek.data.media.MediaDownloadPolicy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -324,9 +334,10 @@ internal fun PostOptionsBottomSheet(
     onOpenViewer: () -> Unit,
     onToggleFollow: () -> Unit,
     onOpenProfile: () -> Unit,
+    onDownload: (() -> Unit)? = null,
 ) {
     val colors = LocalInstagramColors.current
-    val (author, _) = entry
+    val (author, post) = entry
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -346,7 +357,7 @@ internal fun PostOptionsBottomSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 CircleSheetAction(
@@ -357,6 +368,17 @@ internal fun PostOptionsBottomSheet(
                     },
                 ) {
                     IgBookmarkIcon(saved = isSaved, tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+                }
+                if (onDownload != null) {
+                    CircleSheetAction(
+                        label = "Download",
+                        onClick = {
+                            onDismiss()
+                            onDownload()
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+                    }
                 }
                 CircleSheetAction(
                     label = "Copy link",
@@ -389,6 +411,17 @@ internal fun PostOptionsBottomSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
 
+            if (onDownload != null) {
+                SheetMenuRow(
+                    icon = Icons.Rounded.Download,
+                    label = if (post.reel) "Download selected Reel" else "Download selected post",
+                    subtitle = "Downloads only when allowed by your download preferences",
+                    onClick = {
+                        onDismiss()
+                        onDownload()
+                    },
+                )
+            }
             SheetMenuRow(
                 icon = if (isFollowing) Icons.Rounded.PersonRemove else Icons.Rounded.PersonAdd,
                 label = if (isFollowing) "Unfollow @${author.name}" else "Follow @${author.name}",
@@ -796,6 +829,8 @@ internal fun DirectLinksBottomSheet(
 @Composable
 internal fun SettingsBottomSheet(
     hasLocalMarks: Boolean,
+    mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
+    onUpdateMediaPolicy: (MediaDownloadPolicy) -> Unit = {},
     onDismiss: () -> Unit,
     onRefreshAll: () -> Unit,
     onClearLocalMarks: () -> Unit,
@@ -805,6 +840,7 @@ internal fun SettingsBottomSheet(
     val currentTheme = LocalThemeMode.current
     val setTheme = LocalSetThemeMode.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showPrivacyDetails by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -820,7 +856,7 @@ internal fun SettingsBottomSheet(
                 .padding(bottom = 26.dp),
         ) {
             Text(
-                text = "Settings and appearance",
+                text = "Settings and preferences",
                 color = colors.textPrimary,
                 style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
@@ -880,6 +916,143 @@ internal fun SettingsBottomSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 10.dp))
 
+            // Selective Reel & Story Download Preferences
+            Text(
+                text = "Selective download preferences",
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+            )
+            Text(
+                text = "Nothing auto-downloads. Choose which selected Reels or Stories can be saved to Downloads/peek.",
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 12.sp, lineHeight = 16.5.sp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant),
+            ) {
+                DownloadScope.entries.forEachIndexed { idx, scopeOption ->
+                    val selected = mediaPolicy.scope == scopeOption
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.RadioButton) {
+                                onUpdateMediaPolicy(mediaPolicy.copy(scope = scopeOption))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = if (selected) colors.accentBlue else colors.textSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = scopeOption.label,
+                                color = colors.textPrimary,
+                                style = TextStyle(
+                                    fontFamily = Inter,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                            )
+                            Text(
+                                text = scopeOption.summary,
+                                color = colors.textSecondary,
+                                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, lineHeight = 15.sp),
+                            )
+                        }
+                    }
+                    if (idx < DownloadScope.entries.lastIndex) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = colors.divider,
+                            modifier = Modifier.padding(start = 42.dp),
+                        )
+                    }
+                }
+            }
+
+            // Auto-play & Wi-Fi Toggles
+            SettingsToggleRow(
+                title = "Auto-play Reels on scroll",
+                subtitle = "Turn off to show thumbnails only until you tap play (saves data & reduces CDN requests)",
+                checked = mediaPolicy.autoPlayReels,
+                onCheckedChange = { onUpdateMediaPolicy(mediaPolicy.copy(autoPlayReels = it)) },
+            )
+            SettingsToggleRow(
+                title = "Download on Wi-Fi only",
+                subtitle = "Block selected Reel & Story downloads on cellular data",
+                checked = mediaPolicy.wifiOnlyDownloads,
+                onCheckedChange = { onUpdateMediaPolicy(mediaPolicy.copy(wifiOnlyDownloads = it)) },
+            )
+
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+
+            // Transparent Privacy & Meta Server Data Summary
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .clickable(role = Role.Button) { showPrivacyDetails = !showPrivacyDetails }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = colors.accentBlue,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "What data is sent to Meta servers?",
+                            color = colors.textPrimary,
+                            style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "No login cookies or account credentials · Local actions stay on device",
+                            color = colors.textSecondary,
+                            style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showPrivacyDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (showPrivacyDetails) {
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "• Sent on public lookups: target username/post URL, IP address, standard HTTPS headers (User-Agent, X-IG-App-ID, random LSD token). No cookies, no Meta login, no device ID.\n" +
+                            "• Sent when opening Public WebView pages: standard Chromium browser headers & Meta web scripts (third-party cookies disabled).\n" +
+                            "• Never leaves this device: Follows, Likes, Comment hearts, Bookmarks, Watch history, Video links, and Download preferences.",
+                        color = colors.textSecondary,
+                        style = TextStyle(fontFamily = Inter, fontSize = 11.8.sp, lineHeight = 16.5.sp),
+                    )
+                }
+            }
+
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider, modifier = Modifier.padding(vertical = 8.dp))
+
             if (onOpenLinkSettings != null) {
                 SheetMenuRow(
                     icon = Icons.Rounded.Link,
@@ -914,5 +1087,46 @@ internal fun SettingsBottomSheet(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalInstagramColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = colors.textPrimary,
+                style = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            )
+            Text(
+                text = subtitle,
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 11.8.sp, lineHeight = 15.5.sp),
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.accentBlue,
+                uncheckedThumbColor = colors.textSecondary,
+                uncheckedTrackColor = colors.surfaceVariant,
+            ),
+        )
     }
 }

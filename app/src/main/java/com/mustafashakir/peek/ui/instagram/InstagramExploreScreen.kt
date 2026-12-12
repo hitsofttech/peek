@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.mustafashakir.peek.data.instagram.FeaturedReels
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.Profile
 import com.mustafashakir.peek.data.instagram.PublicFeed
@@ -92,8 +95,12 @@ internal fun InstagramExploreScreen(
 ) {
     val colors = LocalInstagramColors.current
     var selectedChip by rememberSaveable { mutableStateOf(ExploreChip.ALL) }
+    val listState = rememberLazyListState()
 
     val trimmed = query.trim()
+    LaunchedEffect(trimmed) {
+        listState.scrollToItem(0)
+    }
     val cleanHandle = trimmed.removePrefix("@").lowercase()
     val isDirectUrl = com.mustafashakir.peek.ui.navigation.socialDestination(trimmed) != null
     val isValidHandle = PublicFeed.handle.matches(cleanHandle)
@@ -113,9 +120,12 @@ internal fun InstagramExploreScreen(
         }
     }
 
-    val filteredAccounts = remember(names, cleanHandle) {
-        if (cleanHandle.isBlank()) names
-        else names.filter { it.contains(cleanHandle, ignoreCase = true) }
+    val discoverableAccounts = remember(names) {
+        (names + FeaturedReels.entries.map { it.first.name }).distinctBy { it.lowercase() }
+    }
+    val filteredAccounts = remember(discoverableAccounts, cleanHandle) {
+        if (cleanHandle.isBlank()) discoverableAccounts
+        else discoverableAccounts.filter { it.contains(cleanHandle, ignoreCase = true) }
     }
 
     Column(
@@ -239,6 +249,7 @@ internal fun InstagramExploreScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
@@ -261,7 +272,7 @@ internal fun InstagramExploreScreen(
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             StoryAvatar(
                                 name = cleanHandle,
@@ -273,23 +284,44 @@ internal fun InstagramExploreScreen(
                                 Text(
                                     text = "@$cleanHandle",
                                     color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     style = TextStyle(fontFamily = Inter, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                                 )
                                 Text(
-                                    text = "View public Instagram profile",
+                                    text = "View posts, all Reels & Stories",
                                     color = colors.textSecondary,
-                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
+                                )
+                            }
+                            val isFollowingTarget = cleanHandle in follows
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isFollowingTarget) colors.surfaceVariant else colors.accentBlue)
+                                    .clickable(role = Role.Button) { onToggleFollow(cleanHandle) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = if (isFollowingTarget) "Following" else "Follow",
+                                    color = if (isFollowingTarget) colors.textPrimary else colors.onAccentBlue,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                 )
                             }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.accentBlue)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .background(colors.surfaceVariant)
+                                    .clickable(role = Role.Button) {
+                                        onOpenUrl("https://www.instagram.com/$cleanHandle/")
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp),
                             ) {
                                 Text(
-                                    text = "Open profile",
-                                    color = colors.onAccentBlue,
+                                    text = "Open",
+                                    color = colors.textPrimary,
                                     style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                                 )
                             }

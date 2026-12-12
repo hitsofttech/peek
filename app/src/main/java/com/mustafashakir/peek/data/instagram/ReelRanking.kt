@@ -19,19 +19,20 @@ internal object ReelRanking {
             val points = if (i < 20) 2 else 1
             affinity[view.owner] = ((affinity[view.owner] ?: 0) + points).coerceAtMost(8)
         }
-        val eligible = candidates.distinctBy { it.second.code }.filter { (author, item) ->
-            !onlyFollowing || (author.name in follows && item.code !in featured)
+        val normalizedFollows = follows.map { it.lowercase() }.toSet()
+        val eligible = candidates.distinctBy { it.second.code }.filter { (author, _) ->
+            !onlyFollowing || author.name.lowercase() in normalizedFollows
         }
         eligible.forEach { (author, item) ->
             val points = (if (item.code in saves) 5 else 0) + (if (item.code in likes) 3 else 0)
             affinity[author.name] = ((affinity[author.name] ?: 0) + points).coerceAtMost(28)
         }
-        // Tier first, then each creator's next clip. The round number prevents prolific
-        // accounts from filling the queue. Use original publication order to break ties.
+        // Tier first, then each creator's next clip. Followed accounts always surface first
+        // (tier 0/1), followed by suggested public clips (tier 2/3) and unfollowed featured (4/5).
         val tiers = eligible.groupBy { (owner, item) ->
             val source = when {
+                owner.name.lowercase() in normalizedFollows -> 0
                 item.code in featured -> 4
-                owner.name in follows -> 0
                 else -> 2
             }
             source + if (item.code in lastWatch) 1 else 0

@@ -24,12 +24,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
+import kotlin.math.absoluteValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -376,14 +380,53 @@ private fun CommentPaginationSentinel(
     }
 }
 
+private val ThreadAvatarGradients = listOf(
+    listOf(Color(0xFF405DE6), Color(0xFF833AB4)),
+    listOf(Color(0xFFF58529), Color(0xFFDD2A7B)),
+    listOf(Color(0xFF0095F6), Color(0xFF00C6FF)),
+    listOf(Color(0xFF11998E), Color(0xFF38EF7D)),
+    listOf(Color(0xFF667EEA), Color(0xFF764BA2)),
+)
+
 @Composable
 fun CommentThread(comment: CommentUiModel, accentLine: Boolean) {
+    val colors = LocalInstagramColors.current
+    var expanded by remember(comment.id) { mutableStateOf(comment.replies.size <= 1) }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CommentRow(comment, isReply = false)
-        comment.replies.forEach { CommentReply(it) }
+        if (comment.replies.isNotEmpty()) {
+            if (expanded) {
+                comment.replies.forEach { CommentReply(it) }
+            }
+            if (comment.replies.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .padding(start = 44.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                        ) { expanded = !expanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(22.dp)
+                            .height(1.dp)
+                            .background(colors.textTertiary.copy(alpha = 0.55f)),
+                    )
+                    Text(
+                        text = if (expanded) "Hide replies" else "View ${comment.replies.size} replies",
+                        color = colors.textSecondary,
+                        style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -396,33 +439,42 @@ private fun CommentReply(comment: CommentUiModel) {
 @Composable
 fun CommentRow(comment: CommentUiModel, isReply: Boolean) {
     val colors = LocalInstagramColors.current
+    var liked by remember(comment.id) { mutableStateOf(false) }
+    val palette = ThreadAvatarGradients[comment.author.hashCode().absoluteValue % ThreadAvatarGradients.size]
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = if (isReply) 38.dp else 0.dp),
+            .padding(start = if (isReply) 42.dp else 0.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
             modifier = Modifier
-                .size(if (isReply) 26.dp else 32.dp)
+                .size(if (isReply) 26.dp else 34.dp)
                 .clip(CircleShape)
-                .background(if (comment.isCreator) colors.accentBlueContainer else colors.surfaceVariant),
+                .then(
+                    if (comment.isCreator) {
+                        Modifier.border(1.5.dp, InstagramStoryRingBrush, CircleShape).padding(2.dp).clip(CircleShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .background(Brush.linearGradient(palette)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = comment.initial.ifBlank { comment.author.firstOrNull()?.uppercaseChar()?.toString() ?: "U" },
-                color = if (comment.isCreator) colors.accentBlue else colors.textPrimary,
+                color = Color.White,
                 style = TextStyle(
                     fontFamily = Inter,
-                    fontSize = if (isReply) 10.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isReply) 10.sp else 12.5.sp,
+                    fontWeight = FontWeight.Bold,
                 ),
             )
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -433,6 +485,20 @@ fun CommentRow(comment: CommentUiModel, isReply: Boolean) {
                     color = colors.textPrimary,
                     style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
                 )
+                if (comment.isCreator) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.accentBlueContainer)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = "Author",
+                            color = colors.accentBlue,
+                            style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
                 Text(
                     text = comment.age,
                     color = colors.textSecondary,
@@ -444,6 +510,24 @@ fun CommentRow(comment: CommentUiModel, isReply: Boolean) {
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.textPrimary,
                 style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, lineHeight = 18.5.sp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .width(26.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                ) { liked = !liked },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (liked) "Unlike comment" else "Like comment",
+                tint = if (liked) colors.likeRed else colors.textSecondary,
+                modifier = Modifier.size(16.dp),
             )
         }
     }

@@ -109,6 +109,7 @@ internal fun PublicPage(url: String, back: () -> Unit, open: (String) -> Unit) {
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (!request.isForMainFrame) return false

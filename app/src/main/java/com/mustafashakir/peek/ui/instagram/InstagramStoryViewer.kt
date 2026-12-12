@@ -25,7 +25,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import com.mustafashakir.peek.data.media.DownloadMediaType
+import com.mustafashakir.peek.data.media.MediaDownloadPolicy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -74,6 +78,8 @@ internal fun InstagramStoryViewer(
     onOpenProfile: (String) -> Unit,
     onMarkSeen: (String) -> Unit,
     onShareUrl: (String) -> Unit,
+    mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
+    onDownloadStory: (suspend (String, Story) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -127,7 +133,13 @@ internal fun InstagramStoryViewer(
                     val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("vista_ui_state", 0)
                     val likeKey = "story_like/$name/${item.id}"
                     var storyLiked by remember(item.id) { mutableStateOf(prefs.getBoolean(likeKey, false)) }
-                    var progress by remember(item.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                    var downloadingStory by remember(item.id) { mutableStateOf(false) }
+                    var downloadedStory by remember(item.id) { mutableStateOf(false) }
+                    var progress by remember(item.id) {
+                        androidx.compose.runtime.mutableFloatStateOf(
+                            if (item.video.isBlank() && item.image.isBlank()) 1f else 0f,
+                        )
+                    }
                     var photoReady by remember(item.id) { mutableStateOf(false) }
                     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
                     LaunchedEffect(i == pager.settledPage, photoReady, item.id) {
@@ -182,6 +194,7 @@ internal fun InstagramStoryViewer(
                                 model = item.image,
                                 contentDescription = "Story by $name",
                                 onSuccess = { photoReady = true },
+                                onError = { progress = 1f },
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit,
                             )
@@ -268,6 +281,20 @@ internal fun InstagramStoryViewer(
                                     if (name in VerifiedPublicAccounts) {
                                         IgVerifiedBadge(modifier = Modifier.size(13.dp))
                                     }
+                                    if (item.isHighlight) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color.White.copy(alpha = 0.2f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Public highlight",
+                                                color = Color.White,
+                                                style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                            )
+                                        }
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
@@ -287,21 +314,34 @@ internal fun InstagramStoryViewer(
                             }
                         }
 
-                        // Bottom Instagram Story Action Bar
-                        Row(
+                        // Bottom Caption (when public highlight has text) + Instagram Story Action Bar
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
                                 .background(
                                     Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
                                     ),
                                 )
                                 .navigationBarsPadding()
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (item.caption.isNotBlank()) {
+                                Text(
+                                    text = item.caption.replace(Regex("\\s*\\n+\\s*"), " ").trim(),
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 13.sp, lineHeight = 17.5.sp),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -330,6 +370,49 @@ internal fun InstagramStoryViewer(
                                     prefs.edit().putBoolean(likeKey, storyLiked).apply()
                                 },
                             )
+                            if (onDownloadStory != null) {
+                                val storyDownloadsAllowed = mediaPolicy.allows(DownloadMediaType.STORY)
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            enabled = !downloadingStory,
+                                            role = Role.Button,
+                                            onClick = {
+                                                downloadingStory = true
+                                                scope.launch {
+                                                    try {
+                                                        if (onDownloadStory(name, item)) downloadedStory = true
+                                                    } finally {
+                                                        downloadingStory = false
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        .semantics { contentDescription = "Download selected story" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (downloadingStory) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (downloadedStory) Icons.Rounded.Check else Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            tint = when {
+                                                downloadedStory -> Color(0xFF4ADE80)
+                                                !storyDownloadsAllowed -> Color.White.copy(alpha = 0.45f)
+                                                else -> Color.White
+                                            },
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
@@ -341,6 +424,7 @@ internal fun InstagramStoryViewer(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 IgSharePlaneIcon(tint = Color.White, modifier = Modifier.size(23.dp))
+                            }
                             }
                         }
                     }

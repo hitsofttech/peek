@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,8 +37,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.runtime.rememberCoroutineScope
+import com.mustafashakir.peek.data.media.DownloadMediaType
+import com.mustafashakir.peek.data.media.MediaDownloadPolicy
+import kotlinx.coroutines.launch
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -107,20 +116,26 @@ internal fun InstagramReelsScreen(
     onToggleSave: (String) -> Unit,
     onShareUrl: (String) -> Unit,
     onOpenOptions: (Pair<Profile, FeedItem>) -> Unit,
+    mediaPolicy: MediaDownloadPolicy = MediaDownloadPolicy(),
+    onDownloadReel: (suspend (FeedItem, String) -> Boolean)? = null,
+    onOpenDownloadPreferences: (() -> Unit)? = null,
+    headerTitleOverride: String? = null,
+    onBackOverride: (() -> Unit)? = null,
+    followEpoch: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val library = (LocalContext.current.applicationContext as? PeekApplication)?.library
     var followingOnly by remember { mutableStateOf(false) }
-    var history by remember(generation) { mutableStateOf<List<ReelRanking.History>?>(null) }
-    LaunchedEffect(generation) { history = library?.rankingHistory().orEmpty() }
-    var reels by remember(generation, followingOnly) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
-    val pagerState = key(generation, followingOnly) { rememberPagerState { reels.size } }
-    LaunchedEffect(candidates, follows, history, generation, followingOnly, loadingFollowed) {
+    var history by remember(generation, followEpoch) { mutableStateOf<List<ReelRanking.History>?>(null) }
+    LaunchedEffect(generation, followEpoch) { history = library?.rankingHistory().orEmpty() }
+    var reels by remember(generation, followEpoch, followingOnly) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
+    val pagerState = key(generation, followEpoch, followingOnly) { rememberPagerState { reels.size } }
+    LaunchedEffect(candidates, follows, history, generation, followEpoch, followingOnly, loadingFollowed) {
         val watched = history ?: return@LaunchedEffect
         val ranked = withContext(Dispatchers.Default) {
-            ReelRanking.rank(candidates, follows, likedCodes, savedCodes, watched, followingOnly)
+            ReelRanking.rank(candidates, follows, likedCodes, savedCodes, watched, followingOnly && headerTitleOverride == null)
         }
-        if (loadingFollowed && ranked.none { it.first.name in follows }) return@LaunchedEffect
+        if (loadingFollowed && headerTitleOverride == null && ranked.none { it.first.name in follows }) return@LaunchedEffect
         // Late pages can improve upcoming suggestions without moving the current Reel.
         val latest = ranked.associateBy { it.second.code }
         val prefix = reels.take(maxOf(pagerState.currentPage, pagerState.settledPage) + 1)
@@ -204,45 +219,75 @@ internal fun InstagramReelsScreen(
                     isFollowing = author.name in follows,
                     isLiked = post.code in likedCodes,
                     isSaved = post.code in savedCodes,
+                    autoPlayEnabled = mediaPolicy.autoPlayReels,
+                    downloadsAllowed = mediaPolicy.allows(DownloadMediaType.REEL),
                     onOpenPost = { onOpenUrl(post.url) },
                     onOpenProfile = { onOpenUrl("https://www.instagram.com/${author.name}/") },
                     onToggleFollow = { onToggleFollow(author.name) },
                     onToggleLike = { onToggleLike(post.code) },
                     onDoubleTapLike = { onEnsureLiked(post.code) },
                     onToggleSave = { onToggleSave(post.code) },
+                    onDownload = onDownloadReel?.let { handler -> { videoUrl -> handler(post, videoUrl) } },
                     onShare = { onShareUrl(post.url) },
                     onMore = { onOpenOptions(entry) },
                 )
             }
+        }
 
-            // Floating Reels Top Overlay
+        // Floating Reels Top Overlay (always visible, including loading and empty Following state)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.52f), Color.Transparent),
+                    ),
+                )
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.52f), Color.Transparent),
-                        ),
-                    )
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (followingOnly) "Following ▾" else "Reels ▾",
-                        modifier = Modifier.clickable(role = Role.Button) { followingOnly = !followingOnly },
-                        color = Color.White,
-                        style = TextStyle(
-                            fontFamily = Inter,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    )
+                if (onBackOverride != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable(role = Role.Button, onClick = onBackOverride)
+                            .semantics { contentDescription = "Back" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "←",
+                            color = Color.White,
+                            style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        )
+                    }
+                }
+                Text(
+                    text = headerTitleOverride ?: if (followingOnly) "Following ▾" else "Reels ▾",
+                    modifier = if (headerTitleOverride == null) {
+                        Modifier.clickable(role = Role.Button) { followingOnly = !followingOnly }
+                    } else {
+                        Modifier.weight(1f, fill = false)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = Color.White,
+                    style = TextStyle(
+                        fontFamily = Inter,
+                        fontSize = if (headerTitleOverride != null) 17.sp else 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+                if (reels.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -256,35 +301,52 @@ internal fun InstagramReelsScreen(
                         )
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (onOpenDownloadPreferences != null) {
                     Box(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onPasteFromClipboard)
-                            .semantics { contentDescription = "Paste from clipboard" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        IgPasteLinkIcon(tint = Color.White, modifier = Modifier.size(22.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onRefresh)
-                            .semantics { contentDescription = "Refresh reels" },
+                            .clickable(role = Role.Button, onClick = onOpenDownloadPreferences)
+                            .semantics { contentDescription = "Download preferences" },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
+                            imageVector = Icons.Rounded.Tune,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(21.dp),
                         )
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onPasteFromClipboard)
+                        .semantics { contentDescription = "Paste from clipboard" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IgPasteLinkIcon(tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onRefresh)
+                        .semantics { contentDescription = "Refresh reels" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }
@@ -299,25 +361,33 @@ private fun ReelPage(
     isFollowing: Boolean,
     isLiked: Boolean,
     isSaved: Boolean,
+    autoPlayEnabled: Boolean,
+    downloadsAllowed: Boolean,
     onOpenPost: () -> Unit,
     onOpenProfile: () -> Unit,
     onToggleFollow: () -> Unit,
     onToggleLike: () -> Unit,
     onDoubleTapLike: () -> Unit,
     onToggleSave: () -> Unit,
+    onDownload: (suspend (String) -> Boolean)?,
     onShare: () -> Unit,
     onMore: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var comments by remember(post.code) { mutableStateOf(false) }
-    if (comments) InstagramCommentsSheet(post.url) { comments = false }
+    if (comments) InstagramCommentsSheet(post.url, darkSurface = true) { comments = false }
     var videoUrl by remember(post.url, post.video) { mutableStateOf(post.video) }
+    var userStartedPlayback by remember(post.code, active) { mutableStateOf(false) }
+    val shouldStream = active && (autoPlayEnabled || userStartedPlayback)
     var isMuted by remember { mutableStateOf(false) }
     var showMuteIndicator by remember { mutableStateOf(false) }
     var showHeartBurst by remember { mutableStateOf(false) }
     var captionExpanded by remember(post.code) { mutableStateOf(false) }
+    var downloading by remember(post.code) { mutableStateOf(false) }
+    var downloaded by remember(post.code) { mutableStateOf(false) }
 
-    LaunchedEffect(active, post.url) {
-        if (active && videoUrl.isBlank()) {
+    LaunchedEffect(shouldStream, post.url) {
+        if (shouldStream && videoUrl.isBlank()) {
             try {
                 videoUrl = InstagramDirectPageLoader()
                     .resolve(post.url).videoVersions.firstOrNull()?.url.orEmpty()
@@ -347,11 +417,15 @@ private fun ReelPage(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(post.code) {
+            .pointerInput(post.code, autoPlayEnabled, userStartedPlayback) {
                 detectTapGestures(
                     onTap = {
-                        isMuted = !isMuted
-                        showMuteIndicator = true
+                        if (!autoPlayEnabled && !userStartedPlayback) {
+                            userStartedPlayback = true
+                        } else {
+                            isMuted = !isMuted
+                            showMuteIndicator = true
+                        }
                     },
                     onDoubleTap = {
                         onDoubleTapLike()
@@ -366,10 +440,39 @@ private fun ReelPage(
             owner = author.name,
             url = post.url,
             title = post.caption,
-            active = active,
+            active = shouldStream,
             muted = isMuted,
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (active && !shouldStream) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                    .clickable(role = Role.Button) { userStartedPlayback = true }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play Reel",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Text(
+                        text = "Tap to stream Reel",
+                        color = Color.White,
+                        style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            }
+        }
 
         // Bottom readability scrim
         Box(
@@ -415,7 +518,8 @@ private fun ReelPage(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 18.dp),
+                .widthIn(min = 60.dp)
+                .padding(end = 8.dp, bottom = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -436,6 +540,47 @@ private fun ReelPage(
             }
             ReelRailAction(label = if (isSaved) "Saved" else "Save", onClick = onToggleSave) {
                 IgBookmarkIcon(saved = isSaved, tint = Color.White, modifier = Modifier.size(25.dp))
+            }
+            if (onDownload != null) {
+                ReelRailAction(
+                    label = when {
+                        downloading -> "Saving"
+                        downloaded -> "Saved"
+                        !downloadsAllowed -> "Off"
+                        else -> "Download"
+                    },
+                    onClick = {
+                        if (!downloading) {
+                            downloading = true
+                            scope.launch {
+                                try {
+                                    if (onDownload(videoUrl)) downloaded = true
+                                } finally {
+                                    downloading = false
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    if (downloading) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (downloaded) Icons.Rounded.Check else Icons.Rounded.Download,
+                            contentDescription = "Download selected Reel",
+                            tint = when {
+                                downloaded -> Color(0xFF4ADE80)
+                                !downloadsAllowed -> Color.White.copy(alpha = 0.45f)
+                                else -> Color.White
+                            },
+                            modifier = Modifier.size(25.dp),
+                        )
+                    }
+                }
             }
             Box(
                 modifier = Modifier
@@ -601,7 +746,7 @@ private fun ReelRailAction(
         Text(
             text = label,
             color = Color.White,
-            style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            style = TextStyle(fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium),
         )
     }
 }

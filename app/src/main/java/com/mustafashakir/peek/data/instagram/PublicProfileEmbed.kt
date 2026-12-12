@@ -11,7 +11,7 @@ internal object PublicProfileEmbed {
     private val context = Regex(""""contextJSON"\s*:\s*""")
     private val anchor = Regex("""(?is)<a\b[^>]*?\bhref=["'](?:https://(?:www\.)?instagram\.com)?/([^"'?#]*)(?:[?#][^"']*)?["'][^>]*>(.*?)</a>""")
     private val image = Regex("""(?is)<img\b[^>]*?\ssrc=["'](https://[^"']+)["']""")
-    private val post = Regex("""(p|reel|tv)/([A-Za-z0-9_-]+)/?""")
+    private val post = Regex("""(?:[A-Za-z0-9._]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?""")
 
     fun parse(name: String, html: String): Pair<Profile, Boolean>? {
         for (match in script.findAll(html)) {

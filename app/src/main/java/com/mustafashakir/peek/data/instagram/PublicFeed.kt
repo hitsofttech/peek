@@ -25,12 +25,101 @@ import org.json.JSONObject
 internal data class CarouselVideo(val position: Int, val image: String, val video: String)
 
 internal data class FeedItem(
-    val code: String, val image: String, val caption: String, val reel: Boolean, val video: String,
+    val code: String,
+    val image: String,
+    val caption: String,
+    val reel: Boolean,
+    val video: String,
     val children: List<CarouselVideo> = emptyList(),
+    val linkOverride: String = "",
 ) {
-    val url get() = "https://www.instagram.com/" + (if (reel) "reel/" else "p/") + code + "/"
+    val url get() = linkOverride.ifBlank { "https://www.instagram.com/" + (if (reel) "reel/" else "p/") + code + "/" }
+
+    fun expandReels(author: Profile): List<Pair<Profile, FeedItem>> {
+        val result = mutableListOf<Pair<Profile, FeedItem>>()
+        if (reel || video.isNotBlank()) {
+            result += author to this
+        }
+        if (children.isNotEmpty()) {
+            val basePostUrl = "https://www.instagram.com/p/$code/"
+            children.forEach { child ->
+                result += author to FeedItem(
+                    code = "${code}_slide_${child.position}",
+                    image = child.image.ifBlank { image },
+                    caption = caption,
+                    reel = true,
+                    video = child.video,
+                    linkOverride = "$basePostUrl?img_index=${child.position}",
+                )
+            }
+        }
+        return result
+    }
 }
-internal data class Story(val id: String, val image: String, val video: String, val expiresAtSeconds: Long = 0)
+
+internal data class Story(
+    val id: String,
+    val image: String,
+    val video: String,
+    val expiresAtSeconds: Long = 0,
+    val isHighlight: Boolean = false,
+    val caption: String = "",
+)
+
+internal object FollowedStoryBuilder {
+    /**
+     * Prefers live 24h Instagram Stories whenever available. For followed accounts (or a focused
+     * Story owner) where Meta restricts signed-out `reels_media`, surfaces recent public posts
+     * and Reels from that account as clearly labeled public Story highlights.
+     */
+    fun buildEffectiveStories(
+        names: List<String>,
+        follows: Set<String>,
+        liveStories: Map<String, List<Story>>,
+        feed: List<Pair<Profile, FeedItem>>,
+        focusOwner: String? = null,
+        maxHighlightsPerAccount: Int = 8,
+    ): Map<String, List<Story>> {
+        val normalizedFollows = follows.map { it.lowercase() }.toSet()
+        val normalizedFocus = focusOwner?.lowercase()
+        val byOwner = feed.groupBy { it.first.name.lowercase() }
+        return buildMap {
+            for (name in names) {
+                val key = name.lowercase()
+                val live = liveStories[name].orEmpty().ifEmpty { liveStories[key].orEmpty() }
+                if (live.isNotEmpty()) {
+                    put(name, live)
+                    continue
+                }
+                if (key in normalizedFollows || key == normalizedFocus) {
+                    val publicItems = byOwner[key].orEmpty()
+                        .flatMap { (author, post) ->
+                            val expanded = post.expandReels(author)
+                            if (expanded.isNotEmpty()) expanded else listOf(author to post)
+                        }
+                        .filter { (_, item) -> item.image.isNotBlank() || item.video.isNotBlank() }
+                        .distinctBy { (_, item) -> item.code }
+                        .take(maxHighlightsPerAccount)
+                    if (publicItems.isNotEmpty()) {
+                        put(
+                            name,
+                            publicItems.map { (_, item) ->
+                                Story(
+                                    id = "highlight_${item.code}",
+                                    image = item.image,
+                                    video = item.video,
+                                    expiresAtSeconds = 0L,
+                                    isHighlight = true,
+                                    caption = item.caption,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 internal data class Profile(val name: String, val avatar: String, val items: List<FeedItem>, val id: String, val accessible: Boolean, val message: String? = null, val privateAccount: Boolean = false)
 
 internal object PublicFeed {
@@ -243,9 +332,20 @@ internal fun JSONObject.timeline(name: String): Pair<Profile, Boolean>? {
     if (optBoolean("is_private") || !text("username").equals(name, true)) return null
     val timeline = optJSONObject("edge_owner_to_timeline_media") ?: return null
     val edges = timeline.optJSONArray("edges") ?: return null
-    val posts = (0 until edges.length()).mapNotNull { i ->
+    val timelinePosts = (0 until edges.length()).mapNotNull { i ->
         edges.optJSONObject(i)?.optJSONObject("node")?.asFeedItem()
-    }.distinctBy { it.code }
+    }
+    val felixEdges = optJSONObject("edge_felix_video_timeline")?.optJSONArray("edges")
+    val felixPosts = if (felixEdges != null) {
+        (0 until felixEdges.length()).mapNotNull { i ->
+            felixEdges.optJSONObject(i)?.optJSONObject("node")?.asFeedItem()?.let { item ->
+                if (item.children.isEmpty()) item.copy(reel = true) else item
+            }
+        }
+    } else {
+        emptyList()
+    }
+    val posts = (timelinePosts + felixPosts).distinctBy { it.code }
     if (posts.isEmpty() && (edges.length() > 0 || timeline.optInt("count") > 0)) return null
     val more = timeline.optJSONObject("page_info")?.optBoolean("has_next_page") ?: (timeline.optInt("count") > posts.size)
     return Profile(name, text("profile_pic_url"), posts, text("id").ifBlank { text("pk") }, true) to more

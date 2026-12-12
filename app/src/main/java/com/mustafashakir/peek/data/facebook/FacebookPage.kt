@@ -2,7 +2,13 @@ package com.mustafashakir.peek.data.facebook
 
 import java.net.URI
 
-private val hosts = setOf("facebook.com", "www.facebook.com", "m.facebook.com")
+private val hosts = setOf(
+    "facebook.com",
+    "www.facebook.com",
+    "m.facebook.com",
+    "web.facebook.com",
+    "mbasic.facebook.com",
+)
 
 internal fun isFacebookPage(url: String): Boolean {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
