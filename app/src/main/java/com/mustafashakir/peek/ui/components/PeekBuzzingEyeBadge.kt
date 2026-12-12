@@ -11,7 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -59,9 +59,9 @@ private fun rememberPencilTimeSeconds(): Float {
     var timeSeconds by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(Unit) {
-        val startNanos = withFrameNanos { it }
+        val startNanos = withInfiniteAnimationFrameNanos { it }
         while (isActive) {
-            withFrameNanos { frameNanos ->
+            withInfiniteAnimationFrameNanos { frameNanos ->
                 timeSeconds = (frameNanos - startNanos) / 1_000_000_000f
             }
         }

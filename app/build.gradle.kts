@@ -10,6 +10,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.hitsofttech.vista"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -95,4 +96,3 @@ dependencies {
   screenshotTestImplementation(libs.screenshot.validation.api)
   screenshotTestImplementation(libs.androidx.compose.ui.tooling)
 }
-

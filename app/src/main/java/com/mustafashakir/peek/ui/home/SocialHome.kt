@@ -4,6 +4,7 @@ import com.mustafashakir.peek.domain.model.*
 import com.mustafashakir.peek.data.instagram.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.People
 import android.net.Uri
@@ -34,10 +35,23 @@ private val paper = Color(0xfffafaf7)
 private val accent = Color(0xff006951)
 
 @Composable
-internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwner: String?, storyId: String?, open: (String) -> Unit, back: () -> Unit) {
+internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwner: String?, storyId: String?, open: (String) -> Unit, back: () -> Unit,
+    loadProfile: suspend (String) -> Profile = PublicFeed::profile,
+    loadStories: suspend (String) -> List<Story> = PublicFeed::stories,
+) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("local_following", 0) }
     var follows by remember { mutableStateOf(store.getStringSet("accounts", emptySet()).orEmpty().toSet()) }
+    DisposableEffect(store) {
+        val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, changed ->
+            if (changed == "accounts") follows = prefs.getStringSet(changed, emptySet()).orEmpty().toSet()
+        }
+        store.registerOnSharedPreferenceChangeListener(observer)
+        onDispose { store.unregisterOnSharedPreferenceChangeListener(observer) }
+    }
+    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var pasteError by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf("Home") }
     var query by rememberSaveable { mutableStateOf("") }
     var generation by remember { mutableIntStateOf(0) }
@@ -52,10 +66,10 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
     LaunchedEffect(names, generation) {
         names.chunked(3).forEach { group ->
             coroutineScope { group.forEach { name -> launch {
-                val user = PublicFeed.profile(name)
+                val user = loadProfile(name)
                 profiles[name] = user
                 if (user.accessible && user.id.matches(Regex("[0-9]+"))) {
-                    try { stories[name] = PublicFeed.stories(user.id) }
+                    try { stories[name] = loadStories(user.id) }
                     catch (e: IOException) { failedStories.add(name) }
                     catch (e: org.json.JSONException) { failedStories.add(name) }
                 } else failedStories.add(name)
@@ -75,7 +89,9 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
             meta.videoVariants.firstOrNull()?.url.orEmpty())
         Profile(meta.authorUsername, meta.authorProfilePictureUrl.orEmpty(), emptyList(), meta.authorId, true) to post
     }
-    val feed = (liveFeed + cached.sortedByDescending { it.first.name in follows }).distinctBy { it.second.code }
+    val featured = FeaturedReels.entries.filter { profile == null || profile == it.first.name }
+    val feed = (liveFeed + cached + featured).distinctBy { it.second.code }
+        .sortedByDescending { it.first.name in follows }
     val storyList = names.flatMap { name -> stories[name].orEmpty().map { name to it } }
     Surface(color = paper, contentColor = ink, modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Column {
@@ -86,22 +102,37 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
                     follows = if (profile in follows) follows - profile else follows + profile
                     store.edit().putStringSet("accounts", follows).apply()
                 }) { Text(if (profile in follows) "Following" else "Follow") }
+                if (profile == null && storyOwner == null) IconButton(onClick = {
+                    scope.launch {
+                        val data = clipboard.getClipEntry()?.clipData
+                        val raw = data?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+                        val link = com.mustafashakir.peek.domain.usecase.ExtractUrlFromTextUseCase()(raw)
+                        pasteError = link == null || Uri.parse(link).host !in setOf("instagram.com", "www.instagram.com")
+                        if (!pasteError && link != null) open(link)
+                    }
+                }) { Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard") }
                 TextButton(onClick = { generation++ }) { Text("Refresh") }
             }
+            if (pasteError) Text("Copy a valid web link, then try again", Modifier.padding(horizontal = 12.dp))
             if (storyOwner != null) {
                 val start = storyList.indexOfFirst { it.first == storyOwner && (storyId == null || it.second.id == storyId) }
                 if (start < 0) {
                     Text(if (storyOwner !in stories && storyOwner !in failedStories) "Loading stories…" else "This story is unavailable without login.", Modifier.padding(16.dp))
                 } else key(storyOwner, storyId) {
                     val pager = rememberPagerState(initialPage = start) { storyList.size }
-                    HorizontalPager(pager) { i ->
+                    HorizontalPager(pager, key = { storyList[it].first + "/" + storyList[it].second.id }) { i ->
                         val (name, item) = storyList[i]
-                        Column { Text("@$name"); Media(item.image, item.video, i == pager.settledPage, Modifier.fillMaxSize()) }
+                        Column { Text("@$name · ${i + 1} / ${storyList.size}"); Media(item.image, item.video, i == pager.settledPage, Modifier.fillMaxSize()) }
                     }
                 }
             } else {
                 Box(Modifier.weight(1f)) { Column {
                 if (profile == null && tab == "Accounts") {
+                    if (android.os.Build.VERSION.SDK_INT >= 31) TextButton(onClick = {
+                        val settings = android.content.Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                            Uri.parse("package:" + context.packageName))
+                        context.startActivity(settings)
+                    }) { Text("Set up Instagram links") }
                     val name = query.trim().removePrefix("@").lowercase()
                     OutlinedTextField(query, { query = it }, label = { Text("Instagram username") }, singleLine = true, modifier = Modifier.padding(12.dp))
                     TextButton(enabled = PublicFeed.handle.matches(name), onClick = { open("https://www.instagram.com/$name/") }) { Text("Open profile") }
@@ -111,9 +142,10 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
                     if (reels.isEmpty()) Text(if (accounts.size < names.size) "Loading reels…" else "No public reels available.", Modifier.padding(16.dp))
                     else {
                         val pager = rememberPagerState { reels.size }
-                        VerticalPager(pager) { i ->
+                        VerticalPager(pager, key = { reels[it].second.code }) { i ->
                             val (author, post) = reels[i]
                             Column { TextButton(onClick = { open(post.url) }) { Text("@${author.name} · Open reel") }
+                                Text(post.caption, Modifier.padding(horizontal = 12.dp), maxLines = 3)
                                 val active = pager.settledPage == i
                                 var video by remember(post.url, post.video) { mutableStateOf(post.video) }
                                 LaunchedEffect(active, post.url) {
@@ -140,9 +172,9 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
                     } }
                     if (storyList.isEmpty()) item { Text(if (stories.size + failedStories.size < names.size) "Checking public stories…" else "No stories available without login.", Modifier.padding(horizontal = 12.dp)) }
                     item { Text(if (profile == null) "For you" else "Posts", Modifier.padding(12.dp), style = MaterialTheme.typography.headlineSmall) }
-                    if (feed.isEmpty()) item { Text(if (accounts.size < names.size) "Loading public posts…" else "No public posts available. Try another account or refresh.", Modifier.padding(12.dp)) }
+                    if (feed.isEmpty()) item { Text(if (accounts.size < names.size) "Loading public posts…" else profiles[profile]?.message ?: "No public posts available. Try another account or refresh.", Modifier.padding(12.dp)) }
                     items(feed, key = { it.first.name + it.second.code }) { (author, post) ->
-                        TextButton(onClick = { open("https://www.instagram.com/${author.name}/") }) { Text("@${author.name}") }
+                        TextButton(onClick = { open("https://www.instagram.com/${author.name}/") }) { Text(if (author.name == PublishedFeed.account) "@${author.name} · Publisher feed" else "@${author.name}") }
                         AsyncImage(post.image, post.caption.ifBlank { "Open post" }, Modifier.fillMaxWidth().aspectRatio(1f).clickable { open(post.url) }, contentScale = ContentScale.Crop)
                         Text(post.caption, Modifier.padding(12.dp), maxLines = 3)
                     }
@@ -161,13 +193,17 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
 
 @Composable
 private fun Media(image: String, video: String, active: Boolean, modifier: Modifier) {
+    var failed by remember(video) { mutableStateOf(false) }
+    if (failed) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text("Video unavailable") }
+        return
+    }
     if (video.isBlank() || !active) AsyncImage(image, "Media preview", modifier, contentScale = ContentScale.Fit)
     else key(video) { AndroidView(factory = { ctx ->
         VideoView(ctx).apply {
+            setOnErrorListener { _, _, _ -> failed = true; true }
             setVideoURI(Uri.parse(video))
             setOnPreparedListener { it.isLooping = true; start() }
         }
     }, modifier = modifier, onRelease = { it.stopPlayback() }, update = {}) }
 }
-
-

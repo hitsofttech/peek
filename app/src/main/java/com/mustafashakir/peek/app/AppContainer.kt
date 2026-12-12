@@ -55,6 +55,8 @@ class DefaultAppContainer(
     private val linkContentCacheStore = LinkContentCacheStore(linkContentCacheDataStore)
     private val contentRepository: LinkContentRepository = InstagramLinkContentRepository(
         pageLoaders = listOf(
+            com.mustafashakir.peek.data.instagram.FeaturedReels,
+            com.mustafashakir.peek.data.instagram.PublishedFeed,
             InstagramDirectPageLoader(),
             AndroidInstagramPageLoader(context),
         ),

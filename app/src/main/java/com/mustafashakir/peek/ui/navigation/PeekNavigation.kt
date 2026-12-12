@@ -36,15 +36,11 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
     val recentFlow = remember(container) { container.observeRecentContent() }
     val recent by recentFlow.collectAsStateWithLifecycle(emptyList())
     fun open(url: String) {
-        val uri = android.net.Uri.parse(url)
-        if (uri.scheme != "https" || uri.host !in setOf("www.instagram.com", "instagram.com")) return
-        val parts = uri.pathSegments
-        val first = parts.firstOrNull() ?: return
-        val valid = com.mustafashakir.peek.data.instagram.PublicFeed.handle
-        when {
-            first in setOf("p", "reel", "reels") && parts.size == 2 -> backStack.add(ViewerKey(url))
-            first == "stories" && parts.size in 2..3 && valid.matches(parts[1]) -> backStack.add(StoriesKey(parts[1].lowercase(), parts.getOrNull(2)))
-            parts.size == 1 && valid.matches(first) -> backStack.add(AccountKey(first.lowercase()))
+        val destination = instagramDestination(url) ?: return
+        if (destination == HomeKey) {
+            while (backStack.size > 1) backStack.removeLastOrNull()
+        } else if (backStack.lastOrNull() != destination) {
+            backStack.add(destination)
         }
     }
     fun regularPop() {
@@ -81,6 +77,7 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
             }
             entry<AccountKey> { key -> SocialHome(recent, key.name, null, null, ::open, ::regularPop) }
             entry<StoriesKey> { key -> SocialHome(recent, key.name, key.name, key.item, ::open, ::regularPop) }
+            entry<PublicPageKey> { key -> PublicPage(key.url, ::regularPop, ::open) }
             entry<ViewerKey> { key ->
                 val viewerViewModel: ViewerViewModel = viewModel(
                     factory = ViewerViewModel.Factory(key.url, container.openLink, container.refreshLink, container.loadMoreComments, container.viewerUiMapper),
@@ -109,6 +106,3 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         },
     )
 }
-
-
-

@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        viewIntentUrl.value = extractViewUrl(intent)
+        if (savedInstanceState == null) viewIntentUrl.value = extractViewUrl(intent)
         val container = (application as PeekApplication).container
         setContent {
             PeekTheme {
@@ -38,14 +38,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         extractViewUrl(intent)?.let { viewIntentUrl.value = it }
     }
 
     private fun extractViewUrl(intent: Intent?): String? =
         when (intent?.action) {
             Intent.ACTION_VIEW -> intent.dataString
-            Intent.ACTION_SEND -> android.util.Patterns.WEB_URL.matcher(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()).let { if (it.find()) it.group() else null }
+            Intent.ACTION_SEND -> com.mustafashakir.peek.domain.usecase.ExtractUrlFromTextUseCase()(intent.getStringExtra(Intent.EXTRA_TEXT))
             else -> null
         }
 }
-

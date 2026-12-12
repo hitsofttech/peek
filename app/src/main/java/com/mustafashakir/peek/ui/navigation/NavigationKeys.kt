@@ -17,3 +17,6 @@ data class AccountKey(val name: String) : NavKey
 
 @Serializable
 data class StoriesKey(val name: String, val item: String?) : NavKey
+
+@Serializable
+data class PublicPageKey(val url: String) : NavKey
