@@ -163,13 +163,27 @@ internal fun InstagramHomeFeed(
                     )
                 }
 
+                val restricted = follows.filter { profiles[it]?.message != null }
+                val blockedStories = follows.filter { it in failedStories && it !in restricted }
+                if (feedFilter != FeedFilter.SAVED && (restricted.isNotEmpty() || blockedStories.isNotEmpty())) {
+                    item(key = "follow_status") {
+                        val name = restricted.firstOrNull() ?: blockedStories.first()
+                        val message = profiles[name]?.message ?: "Stories unavailable without login."
+                        Text("@$name · $message", color = colors.textSecondary,
+                            style = TextStyle(fontFamily = Inter, fontSize = 13.sp),
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onOpenUrl("https://www.instagram.com/$name/")
+                            }.padding(horizontal = 16.dp, vertical = 10.dp))
+                    }
+                }
                 if (filteredFeed.isEmpty()) {
-                    if (isLoadingProfiles && feedFilter == FeedFilter.FOR_YOU) {
+                    if (isLoadingProfiles && feedFilter != FeedFilter.SAVED) {
                         items(2, key = { "skeleton_$it" }) { FeedPostSkeleton() }
                     } else {
                         item(key = "empty_feed") {
                             EmptyFeedCard(
                                 filter = feedFilter,
+                                hasFollows = follows.isNotEmpty(),
                                 onRefresh = onRefresh,
                                 onOpenPeek = onOpenPeekSheet,
                                 onResetFilter = { onSelectFilter(FeedFilter.FOR_YOU) },
@@ -489,6 +503,10 @@ private fun InstagramFeedPostCard(
     val colors = LocalInstagramColors.current
     var showHeartBurst by remember { mutableStateOf(false) }
     var captionExpanded by remember(post.code) { mutableStateOf(false) }
+    var showComments by remember(post.url) { mutableStateOf(false) }
+    if (showComments) {
+        InstagramCommentsSheet(post.url) { showComments = false }
+    }
 
     LaunchedEffect(showHeartBurst) {
         if (showHeartBurst) {
@@ -691,7 +709,7 @@ private fun InstagramFeedPostCard(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClick = onOpenPost,
+                        onClick = { showComments = true },
                     )
                     .semantics { contentDescription = "Comments" },
                 contentAlignment = Alignment.Center,
@@ -810,6 +828,7 @@ private fun InstagramFeedPostCard(
 
 @Composable
 private fun EmptyFeedCard(
+    hasFollows: Boolean,
     filter: FeedFilter,
     onRefresh: () -> Unit,
     onOpenPeek: () -> Unit,
@@ -817,7 +836,8 @@ private fun EmptyFeedCard(
 ) {
     val colors = LocalInstagramColors.current
     val (title, subtitle) = when (filter) {
-        FeedFilter.FOLLOWING -> "No posts from followed accounts yet" to "Follow public accounts from Explore or your feed to see their posts here."
+        FeedFilter.FOLLOWING -> if (hasFollows) "No followed posts available" to "Pull down to retry, or switch to For you for recommended posts."
+            else "No posts from followed accounts yet" to "Follow public accounts from Explore or your feed to see their posts here."
         FeedFilter.SAVED -> "No saved posts yet" to "Tap the bookmark icon on any post or reel to save it locally."
         FeedFilter.FOR_YOU -> "No public posts available right now" to "Pull to refresh, explore another account, or paste any Instagram link."
     }

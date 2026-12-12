@@ -90,17 +90,18 @@ internal fun PeekLinkBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var input by remember { mutableStateOf("") }
 
+    var invalid by remember { mutableStateOf(false) }
     fun submitInput() {
         val trimmed = input.trim()
         if (trimmed.isBlank()) return
         val target = when {
-            trimmed.startsWith("https://instagram.com/", ignoreCase = true) ||
-                trimmed.startsWith("https://www.instagram.com/", ignoreCase = true) -> trimmed
+            com.mustafashakir.peek.ui.navigation.socialDestination(trimmed) != null -> trimmed
             else -> {
                 val handle = trimmed.removePrefix("@").lowercase()
                 if (PublicFeed.handle.matches(handle)) "https://www.instagram.com/$handle/" else null
             }
         }
+        invalid = target == null
         if (target != null) {
             onDismiss()
             onOpenUrl(target)
@@ -122,11 +123,12 @@ internal fun PeekLinkBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Peek Instagram Link",
+                text = "Open Instagram or Facebook",
                 color = colors.textPrimary,
                 style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
             )
 
+            if (invalid) Text("Enter an Instagram username or a valid Instagram or Facebook link.", color = colors.textSecondary)
             // One-tap Clipboard CTA
             Row(
                 modifier = Modifier
@@ -183,7 +185,7 @@ internal fun PeekLinkBottomSheet(
                         }
                         BasicTextField(
                             value = input,
-                            onValueChange = { input = it },
+                            onValueChange = { input = it; invalid = false },
                             singleLine = true,
                             textStyle = TextStyle(fontFamily = Inter, fontSize = 14.sp, color = colors.textPrimary),
                             cursorBrush = SolidColor(colors.accentBlue),

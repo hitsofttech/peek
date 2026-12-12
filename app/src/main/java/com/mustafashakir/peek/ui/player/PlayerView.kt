@@ -225,6 +225,12 @@ private fun MediaContent(
             }
         }
     }
+    val historyUrl = post.sourceUrl.substringBefore('?') +
+        if (items.size > 1) "?img_index=${pagerState.currentPage + 1}" else ""
+    com.mustafashakir.peek.ui.instagram.TrackPlayback(
+        exoPlayer, post.authorName, historyUrl, post.title,
+        (currentItem.image as? com.mustafashakir.peek.ui.model.UiImage.Url)?.value.orEmpty(),
+    )
     DisposableEffect(exoPlayer) {
         onDispose { exoPlayer?.release() }
     }

@@ -79,13 +79,21 @@ import com.mustafashakir.peek.R
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.InstagramDirectPageLoader
 import com.mustafashakir.peek.data.instagram.Profile
+import com.mustafashakir.peek.data.instagram.ReelRanking
+import com.mustafashakir.peek.data.instagram.FeaturedReels
+import com.mustafashakir.peek.PeekApplication
+import androidx.compose.runtime.key
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mustafashakir.peek.ui.theme.Inter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun InstagramReelsScreen(
-    reels: List<Pair<Profile, FeedItem>>,
+    candidates: List<Pair<Profile, FeedItem>>,
+    generation: Int,
+    loadingFollowed: Boolean,
     isLoading: Boolean,
     follows: Set<String>,
     likedCodes: Set<String>,
@@ -101,6 +109,25 @@ internal fun InstagramReelsScreen(
     onOpenOptions: (Pair<Profile, FeedItem>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val library = (LocalContext.current.applicationContext as? PeekApplication)?.library
+    var followingOnly by remember { mutableStateOf(false) }
+    var history by remember(generation) { mutableStateOf<List<ReelRanking.History>?>(null) }
+    LaunchedEffect(generation) { history = library?.rankingHistory().orEmpty() }
+    var reels by remember(generation, followingOnly) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
+    val pagerState = key(generation, followingOnly) { rememberPagerState { reels.size } }
+    LaunchedEffect(candidates, follows, history, generation, followingOnly, loadingFollowed) {
+        val watched = history ?: return@LaunchedEffect
+        val ranked = withContext(Dispatchers.Default) {
+            ReelRanking.rank(candidates, follows, likedCodes, savedCodes, watched, followingOnly)
+        }
+        if (loadingFollowed && ranked.none { it.first.name in follows }) return@LaunchedEffect
+        // Late pages can improve upcoming suggestions without moving the current Reel.
+        val latest = ranked.associateBy { it.second.code }
+        val prefix = reels.take(maxOf(pagerState.currentPage, pagerState.settledPage) + 1)
+            .mapNotNull { latest[it.second.code] }
+        val pinned = prefix.mapTo(hashSetOf()) { it.second.code }
+        reels = prefix + ranked.filterNot { it.second.code in pinned }
+    }
     val view = LocalView.current
     DisposableEffect(view) {
         val window = (view.context as? Activity)?.window
@@ -128,7 +155,7 @@ internal fun InstagramReelsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (isLoading) {
+                if (isLoading || history == null) {
                     CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 2.5.dp,
@@ -142,7 +169,7 @@ internal fun InstagramReelsScreen(
                 } else {
                     IgReelsIcon(selected = false, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(44.dp))
                     Text(
-                        text = "No public reels available.",
+                        text = if (followingOnly) "No followed Reels available." else "No public reels available.",
                         color = Color.White,
                         style = TextStyle(fontFamily = Inter, fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                     )
@@ -150,11 +177,11 @@ internal fun InstagramReelsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.White.copy(alpha = 0.16f))
-                            .clickable(role = Role.Button, onClick = onRefresh)
+                            .clickable(role = Role.Button) { if (followingOnly) followingOnly = false else onRefresh() }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                     ) {
                         Text(
-                            text = "Refresh",
+                            text = if (followingOnly) "Show all Reels" else "Refresh",
                             color = Color.White,
                             style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
                         )
@@ -162,7 +189,6 @@ internal fun InstagramReelsScreen(
                 }
             }
         } else {
-            val pagerState = rememberPagerState { reels.size }
             VerticalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -208,7 +234,8 @@ internal fun InstagramReelsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Reels",
+                        text = if (followingOnly) "Following ▾" else "Reels ▾",
+                        modifier = Modifier.clickable(role = Role.Button) { followingOnly = !followingOnly },
                         color = Color.White,
                         style = TextStyle(
                             fontFamily = Inter,
@@ -281,6 +308,8 @@ private fun ReelPage(
     onShare: () -> Unit,
     onMore: () -> Unit,
 ) {
+    var comments by remember(post.code) { mutableStateOf(false) }
+    if (comments) InstagramCommentsSheet(post.url) { comments = false }
     var videoUrl by remember(post.url, post.video) { mutableStateOf(post.video) }
     var isMuted by remember { mutableStateOf(false) }
     var showMuteIndicator by remember { mutableStateOf(false) }
@@ -334,6 +363,9 @@ private fun ReelPage(
         ReelMediaSurface(
             image = post.image,
             video = videoUrl,
+            owner = author.name,
+            url = post.url,
+            title = post.caption,
             active = active,
             muted = isMuted,
             modifier = Modifier.fillMaxSize(),
@@ -396,7 +428,7 @@ private fun ReelPage(
                     onClick = onToggleLike,
                 )
             }
-            ReelRailAction(label = "Viewer", onClick = onOpenPost) {
+            ReelRailAction(label = "Comments", onClick = { comments = true }) {
                 IgCommentIcon(tint = Color.White, modifier = Modifier.size(26.dp))
             }
             ReelRailAction(label = "Share", onClick = onShare) {
@@ -477,6 +509,10 @@ private fun ReelPage(
                 }
             }
 
+            if (!isFollowing || FeaturedReels.supports(post.url)) {
+                Text(if (FeaturedReels.supports(post.url)) "Featured · Wikimedia Commons" else "Suggested for you",
+                    color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
             if (post.caption.isNotBlank()) {
                 val displayCaption = if (captionExpanded) {
                     post.caption
@@ -617,6 +653,11 @@ private fun SpinningAudioArt(
 
 @Composable
 internal fun ReelMediaSurface(
+    owner: String,
+    url: String,
+    title: String,
+    onEnd: (() -> Unit)? = null,
+    onProgress: ((Float) -> Unit)? = null,
     image: String,
     video: String,
     active: Boolean,
@@ -631,7 +672,7 @@ internal fun ReelMediaSurface(
         if (video.isNotBlank() && active) {
             ExoPlayer.Builder(context).build().apply {
                 setMediaItem(MediaItem.fromUri(video))
-                repeatMode = Player.REPEAT_MODE_ONE
+                repeatMode = if (onEnd == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 playWhenReady = true
                 volume = if (muted) 0f else 1f
                 prepare()
@@ -641,6 +682,16 @@ internal fun ReelMediaSurface(
         }
     }
 
+    val endCallback by androidx.compose.runtime.rememberUpdatedState(onEnd)
+    LaunchedEffect(exoPlayer) {
+        if (exoPlayer != null && onProgress != null) {
+            while (true) {
+                if (exoPlayer.duration > 0) onProgress((exoPlayer.currentPosition.toFloat() / exoPlayer.duration).coerceIn(0f, 1f))
+                delay(100)
+            }
+        }
+    }
+    TrackPlayback(exoPlayer, owner, url, title, image)
     DisposableEffect(exoPlayer) {
         val listener = exoPlayer?.let { player ->
             object : Player.Listener {
@@ -648,6 +699,9 @@ internal fun ReelMediaSurface(
                     renderedFirstFrame = true
                 }
 
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) endCallback?.invoke()
+                }
                 override fun onPlayerError(error: PlaybackException) {
                     failed = true
                 }
@@ -695,7 +749,7 @@ internal fun ReelMediaSurface(
                     .fillMaxSize()
                     .alpha(videoAlpha),
             )
-        } else if (failed && image.isBlank()) {
+        } else if (failed) {
             Text(
                 text = "Video unavailable",
                 color = Color.White.copy(alpha = 0.78f),

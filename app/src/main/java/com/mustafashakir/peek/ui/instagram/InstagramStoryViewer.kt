@@ -100,6 +100,7 @@ internal fun InstagramStoryViewer(
         if (start < 0) {
             StoryUnavailableOrLoading(
                 storyOwner = storyOwner,
+                noStory = storiesLoaded && !storiesFailed,
                 isLoading = !storiesLoaded && !storiesFailed,
                 onBack = onBack,
                 onOpenProfile = { onOpenProfile(storyOwner) },
@@ -110,7 +111,7 @@ internal fun InstagramStoryViewer(
                 val scope = rememberCoroutineScope()
 
                 LaunchedEffect(pager.settledPage) {
-                    storyList.getOrNull(pager.settledPage)?.first?.let(onMarkSeen)
+                    storyList.getOrNull(pager.settledPage)?.let { (owner, item) -> onMarkSeen("$owner/${item.id}") }
                 }
 
                 HorizontalPager(
@@ -123,7 +124,22 @@ internal fun InstagramStoryViewer(
                     val ownerIndex = remember(ownerStories, item.id) {
                         ownerStories.indexOfFirst { it.second.id == item.id }.coerceAtLeast(0)
                     }
-                    var storyLiked by remember(item.id) { mutableStateOf(false) }
+                    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("vista_ui_state", 0)
+                    val likeKey = "story_like/$name/${item.id}"
+                    var storyLiked by remember(item.id) { mutableStateOf(prefs.getBoolean(likeKey, false)) }
+                    var progress by remember(item.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                    var photoReady by remember(item.id) { mutableStateOf(false) }
+                    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+                    LaunchedEffect(i == pager.settledPage, photoReady, item.id) {
+                        if (i != pager.settledPage || !photoReady) return@LaunchedEffect
+                        progress = 0f
+                        while (progress < 1f) {
+                            kotlinx.coroutines.delay(50)
+                            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                                !pager.isScrollInProgress) progress = (progress + 0.01f).coerceAtMost(1f)
+                        }
+                        if (i < pager.pageCount - 1) pager.animateScrollToPage(i + 1) else onBack()
+                    }
 
                     Box(
                         modifier = Modifier
@@ -147,6 +163,16 @@ internal fun InstagramStoryViewer(
                             ReelMediaSurface(
                                 image = item.image,
                                 video = item.video,
+                                owner = name,
+                                url = "https://www.instagram.com/stories/$name/${item.id}/",
+                                title = "Story",
+                                onProgress = { progress = it },
+                                onEnd = {
+                                    if (i == pager.settledPage && !pager.isScrollInProgress) {
+                                        if (i < pager.pageCount - 1) scope.launch { pager.animateScrollToPage(i + 1) }
+                                        else onBack()
+                                    }
+                                },
                                 active = i == pager.settledPage,
                                 muted = false,
                                 modifier = Modifier.fillMaxSize(),
@@ -155,6 +181,7 @@ internal fun InstagramStoryViewer(
                             AsyncImage(
                                 model = item.image,
                                 contentDescription = "Story by $name",
+                                onSuccess = { photoReady = true },
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit,
                             )
@@ -192,7 +219,7 @@ internal fun InstagramStoryViewer(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxHeight()
-                                                    .fillMaxWidth()
+                                                    .fillMaxWidth(if (segIndex == ownerIndex) progress else 1f)
                                                     .clip(CircleShape)
                                                     .background(Color.White),
                                             )
@@ -298,7 +325,10 @@ internal fun InstagramStoryViewer(
                                 tint = Color.White,
                                 likedTint = Color(0xFFFF3040),
                                 iconSize = 25.dp,
-                                onClick = { storyLiked = !storyLiked },
+                                onClick = {
+                                    storyLiked = !storyLiked
+                                    prefs.edit().putBoolean(likeKey, storyLiked).apply()
+                                },
                             )
                             Box(
                                 modifier = Modifier
@@ -323,6 +353,7 @@ internal fun InstagramStoryViewer(
 @Composable
 private fun StoryUnavailableOrLoading(
     storyOwner: String,
+    noStory: Boolean,
     isLoading: Boolean,
     onBack: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -384,7 +415,7 @@ private fun StoryUnavailableOrLoading(
                     style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
                 )
                 Text(
-                    text = "This story is unavailable without login.",
+                    text = if (noStory) "No current Story found." else "This story is unavailable without login.",
                     color = Color.White.copy(alpha = 0.76f),
                     textAlign = TextAlign.Center,
                     style = TextStyle(fontFamily = Inter, fontSize = 14.sp, lineHeight = 20.sp),

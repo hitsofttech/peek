@@ -316,9 +316,21 @@ fun CommentsSection(
                 style = TextStyle(fontFamily = Inter, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
             )
             Text(
-                text = stringResource(R.string.comments_count, post.commentCount),
+                text = if (post.commentCount > 0 || post.comments.isNotEmpty()) {
+                    stringResource(R.string.comments_count, maxOf(post.commentCount, post.comments.size))
+                } else {
+                    ""
+                },
                 color = colors.textSecondary,
                 style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            )
+        }
+        if (post.comments.isEmpty() && !post.canLoadMoreComments) {
+            Text(
+                text = "No public comments available.",
+                color = colors.textSecondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 14.dp),
             )
         }
         post.comments.forEachIndexed { index, comment ->
@@ -371,8 +383,14 @@ fun CommentThread(comment: CommentUiModel, accentLine: Boolean) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CommentRow(comment, isReply = false)
-        comment.replies.forEach { CommentRow(it, isReply = true) }
+        comment.replies.forEach { CommentReply(it) }
     }
+}
+
+@Composable
+private fun CommentReply(comment: CommentUiModel) {
+    CommentRow(comment, isReply = true)
+    comment.replies.forEach { CommentReply(it) }
 }
 
 @Composable

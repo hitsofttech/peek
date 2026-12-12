@@ -20,3 +20,9 @@ data class StoriesKey(val name: String, val item: String?) : NavKey
 
 @Serializable
 data class PublicPageKey(val url: String) : NavKey
+
+@Serializable
+data class VideoHistoryKey(val owner: String?) : NavKey
+
+@Serializable
+data class FacebookPageKey(val url: String) : NavKey

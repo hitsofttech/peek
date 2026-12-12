@@ -95,8 +95,7 @@ internal fun InstagramExploreScreen(
 
     val trimmed = query.trim()
     val cleanHandle = trimmed.removePrefix("@").lowercase()
-    val isDirectUrl = trimmed.startsWith("https://instagram.com/", ignoreCase = true) ||
-        trimmed.startsWith("https://www.instagram.com/", ignoreCase = true)
+    val isDirectUrl = com.mustafashakir.peek.ui.navigation.socialDestination(trimmed) != null
     val isValidHandle = PublicFeed.handle.matches(cleanHandle)
 
     val filteredFeed = remember(feed, selectedChip, follows, cleanHandle) {
@@ -247,7 +246,7 @@ internal fun InstagramExploreScreen(
                 if (isDirectUrl) {
                     item(key = "direct_url_jump") {
                         QuickSearchActionRow(
-                            title = "Open Instagram link",
+                            title = "Open public link",
                             subtitle = trimmed,
                             onClick = { onOpenUrl(trimmed) },
                         )

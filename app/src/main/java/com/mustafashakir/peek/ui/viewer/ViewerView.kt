@@ -72,6 +72,7 @@ import com.mustafashakir.peek.ui.components.PeekImage
 import com.mustafashakir.peek.ui.instagram.AnimatedLikeIcon
 import com.mustafashakir.peek.ui.instagram.IgBookmarkIcon
 import com.mustafashakir.peek.ui.instagram.IgCommentIcon
+import com.mustafashakir.peek.ui.instagram.InstagramCommentsSheet
 import com.mustafashakir.peek.ui.instagram.IgSharePlaneIcon
 import com.mustafashakir.peek.ui.model.ViewerMediaItemUiModel
 import com.mustafashakir.peek.ui.model.ViewerPostUiModel
@@ -95,6 +96,10 @@ fun ViewerView(
     onCopyMedia: suspend (ViewerMediaItemUiModel) -> Unit = {},
     onDownload: suspend (List<ViewerMediaItemUiModel>) -> Unit = {},
     onShare: suspend (List<ViewerMediaItemUiModel>) -> Unit = {},
+    liked: Boolean = false,
+    saved: Boolean = false,
+    onToggleLike: () -> Unit = {},
+    onToggleSave: () -> Unit = {},
 ) {
     val colors = LocalInstagramColors.current
     Box(
@@ -118,6 +123,10 @@ fun ViewerView(
                     onCopyMedia = onCopyMedia,
                     onDownload = onDownload,
                     onShare = onShare,
+                    liked = liked,
+                    saved = saved,
+                    onToggleLike = onToggleLike,
+                    onToggleSave = onToggleSave,
                 )
             }
         }
@@ -136,6 +145,10 @@ private fun ColumnScope.ViewerContent(
     onCopyMedia: suspend (ViewerMediaItemUiModel) -> Unit,
     onDownload: suspend (List<ViewerMediaItemUiModel>) -> Unit,
     onShare: suspend (List<ViewerMediaItemUiModel>) -> Unit,
+    liked: Boolean,
+    saved: Boolean,
+    onToggleLike: () -> Unit,
+    onToggleSave: () -> Unit,
 ) {
     val colors = LocalInstagramColors.current
     val scope = rememberCoroutineScope()
@@ -147,8 +160,10 @@ private fun ColumnScope.ViewerContent(
         pageCount = items::size,
     )
     val currentItem = items[pagerState.currentPage]
-    var liked by remember(post.sourceUrl) { mutableStateOf(false) }
-    var saved by remember(post.sourceUrl) { mutableStateOf(false) }
+    var showComments by remember(post.sourceUrl) { mutableStateOf(false) }
+    if (showComments) {
+        InstagramCommentsSheet(post.sourceUrl) { showComments = false }
+    }
 
     Column(
         modifier = Modifier
@@ -177,14 +192,13 @@ private fun ColumnScope.ViewerContent(
                 liked = liked,
                 tint = colors.textPrimary,
                 likedTint = colors.likeRed,
-                onClick = { liked = !liked },
+                onClick = onToggleLike,
             )
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clickable(role = Role.Button) {
-                        scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
-                    },
+                    .clickable(role = Role.Button) { showComments = true }
+                    .semantics { contentDescription = "Comments" },
                 contentAlignment = Alignment.Center,
             ) {
                 IgCommentIcon(tint = colors.textPrimary, modifier = Modifier.size(22.dp))
@@ -237,7 +251,8 @@ private fun ColumnScope.ViewerContent(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clickable(role = Role.Button) { saved = !saved },
+                    .clickable(role = Role.Button, onClick = onToggleSave)
+                    .semantics { contentDescription = if (saved) "Unsave" else "Save" },
                 contentAlignment = Alignment.Center,
             ) {
                 IgBookmarkIcon(saved = saved, tint = colors.textPrimary, modifier = Modifier.size(22.dp))

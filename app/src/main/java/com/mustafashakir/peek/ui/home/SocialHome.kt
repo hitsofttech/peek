@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import com.mustafashakir.peek.data.instagram.FeaturedReels
+import com.mustafashakir.peek.data.instagram.CarouselVideo
 import com.mustafashakir.peek.data.instagram.FeedItem
 import com.mustafashakir.peek.data.instagram.Profile
 import com.mustafashakir.peek.data.instagram.PublicFeed
@@ -53,8 +54,9 @@ import com.mustafashakir.peek.ui.instagram.PostOptionsBottomSheet
 import com.mustafashakir.peek.ui.instagram.SettingsBottomSheet
 import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import java.io.IOException
 
 @Composable
@@ -65,10 +67,13 @@ internal fun SocialHome(
     storyId: String?,
     open: (String) -> Unit,
     back: () -> Unit,
-    loadProfile: suspend (String) -> Profile = PublicFeed::profile,
+    loadProfile: (suspend (String) -> Profile)? = null,
+    onVideos: (String?) -> Unit = {},
+    onPublicPage: (String) -> Unit = {},
     loadStories: suspend (String) -> List<Story> = PublicFeed::stories,
 ) {
     val context = LocalContext.current
+    val library = (context.applicationContext as? com.mustafashakir.peek.PeekApplication)?.library
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val colors = LocalInstagramColors.current
@@ -94,6 +99,18 @@ internal fun SocialHome(
     }
     var seenStories by remember {
         mutableStateOf(uiStore.getStringSet("seen_stories", emptySet()).orEmpty().toSet())
+    }
+
+    DisposableEffect(uiStore) {
+        val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            when (key) {
+                "liked_codes" -> likedCodes = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
+                "saved_codes" -> savedCodes = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
+                "seen_stories" -> seenStories = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
+            }
+        }
+        uiStore.registerOnSharedPreferenceChangeListener(observer)
+        onDispose { uiStore.unregisterOnSharedPreferenceChangeListener(observer) }
     }
 
     fun toggleFollow(account: String) {
@@ -122,7 +139,7 @@ internal fun SocialHome(
 
     fun markStorySeen(owner: String) {
         if (owner !in seenStories) {
-            seenStories = seenStories + owner
+            seenStories = (seenStories.toList().takeLast(999) + owner).toSet()
             uiStore.edit().putStringSet("seen_stories", seenStories).apply()
         }
     }
@@ -156,7 +173,12 @@ internal fun SocialHome(
 
     var pasteError by remember { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(InstaTab.HOME) }
-    var feedFilter by rememberSaveable { mutableStateOf(FeedFilter.FOR_YOU) }
+    var feedFilter by rememberSaveable {
+        mutableStateOf(if (follows.isEmpty()) FeedFilter.FOR_YOU else FeedFilter.FOLLOWING)
+    }
+    LaunchedEffect(follows.isEmpty()) {
+        if (follows.isEmpty() && feedFilter == FeedFilter.FOLLOWING) feedFilter = FeedFilter.FOR_YOU
+    }
     var exploreQuery by rememberSaveable { mutableStateOf("") }
     var generation by remember { mutableIntStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -174,7 +196,7 @@ internal fun SocialHome(
             val data = clipboard.getClipEntry()?.clipData
             val raw = data?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
             val link = ExtractUrlFromTextUseCase()(raw)
-            pasteError = link == null || Uri.parse(link).host !in setOf("instagram.com", "www.instagram.com")
+            pasteError = link == null || com.mustafashakir.peek.ui.navigation.socialDestination(link) == null
             if (!pasteError && link != null) open(link)
         }
     }
@@ -182,10 +204,7 @@ internal fun SocialHome(
     fun triggerRefresh() {
         isRefreshing = true
         generation++
-        scope.launch {
-            delay(650)
-            isRefreshing = false
-        }
+
     }
 
     val names = when {
@@ -193,17 +212,40 @@ internal fun SocialHome(
         profile != null -> listOf(profile)
         else -> (follows.sorted() + PublicFeed.suggestions).distinct()
     }
-    val profiles = remember(names, generation) { mutableStateMapOf<String, Profile>() }
-    val stories = remember(names, generation) { mutableStateMapOf<String, List<Story>>() }
+    var indexed by remember(profile) { mutableStateOf(emptyList<Pair<Profile, FeedItem>>()) }
+    LaunchedEffect(names, likedCodes, savedCodes) {
+        val owners = profile?.let { setOf(it) } ?: follows
+        indexed = library?.cached(owners, if (profile == null) savedCodes + likedCodes else emptySet()).orEmpty()
+    }
+    val profiles = remember(names) { mutableStateMapOf<String, Profile>() }
+    val stories = remember(names) { mutableStateMapOf<String, List<Story>>() }
     val failedStories = remember(names, generation) { mutableStateListOf<String>() }
 
     LaunchedEffect(names, generation) {
-        names.chunked(3).forEach { group ->
+        val preference = if (follows.size > 1 && storyOwner == null && profile == null)
+            library?.rankingHistory().orEmpty().take(80).groupingBy { it.owner }.eachCount()
+        else emptyMap()
+        val fetchOrder = if (preference.isEmpty()) names else names.sortedByDescending {
+            if (it in follows) preference[it] ?: 0 else -1
+        }
+        fetchOrder.chunked(3).forEach { group ->
             coroutineScope {
                 group.forEach { name ->
                     launch {
-                        val user = loadProfile(name)
+                        val user = when {
+                            loadProfile != null -> loadProfile(name)
+                            library == null -> PublicFeed.profile(name)
+                            else -> {
+                                val updates = library.sync(name, generation > 0, name == profile || name in follows)
+                                    .filterNotNull()
+                                this@LaunchedEffect.launch {
+                                    updates.collect { profiles[name] = it }
+                                }
+                                updates.first()
+                            }
+                        }
                         profiles[name] = user
+                        stories.remove(name)
                         if (user.accessible && user.id.matches(Regex("[0-9]+"))) {
                             try {
                                 stories[name] = loadStories(user.id)
@@ -218,6 +260,17 @@ internal fun SocialHome(
                     }
                 }
             }
+        }
+        isRefreshing = false
+    }
+
+    LaunchedEffect(stories.toMap()) {
+        val nextExpiry = stories.values.flatten().map { it.expiresAtSeconds }.filter { it > 0 }.minOrNull()
+            ?: return@LaunchedEffect
+        kotlinx.coroutines.delay((nextExpiry * 1000 - System.currentTimeMillis()).coerceAtLeast(1))
+        val now = System.currentTimeMillis() / 1000
+        stories.keys.toList().forEach { name ->
+            stories[name] = stories[name].orEmpty().filter { it.expiresAtSeconds == 0L || it.expiresAtSeconds > now }
         }
     }
 
@@ -236,17 +289,25 @@ internal fun SocialHome(
             picture,
             content.title,
             content.kind == LinkKind.Video,
-            meta.videoVariants.firstOrNull()?.url.orEmpty(),
+            if (meta.mediaItems.size > 1) "" else meta.videoVariants.firstOrNull()?.url.orEmpty(),
+            if (meta.mediaItems.size > 1) meta.mediaItems.mapIndexedNotNull { i, item ->
+                item.videoVariants.firstOrNull()?.let { CarouselVideo(i + 1, item.imageUrl, it.url) }
+            } else emptyList(),
         )
         Profile(meta.authorUsername, meta.authorProfilePictureUrl.orEmpty(), emptyList(), meta.authorId, true) to post
     }
     val cachedCodes = remember(cached) { cached.map { it.second.code }.toSet() }
     val featured = FeaturedReels.entries.filter { profile == null || profile == it.first.name }
-    val feed = (liveFeed + cached + featured)
+    LaunchedEffect(cached, featured) {
+        library?.index(cached + featured)
+    }
+    val known = indexed.filterNot { profiles[it.first.name]?.privateAccount == true }
+    val feed = (liveFeed + cached + known + featured)
+        .filterNot { profiles[it.first.name]?.privateAccount == true }
         .distinctBy { it.second.code }
         .sortedByDescending { it.first.name in follows }
     val resolvedProfiles = buildMap<String, Profile> {
-        cached.forEach { (author, _) ->
+        (known + cached).forEach { (author, _) ->
             if (author.avatar.isNotBlank()) put(author.name, author)
         }
         profiles.forEach { (key, value) ->
@@ -254,7 +315,7 @@ internal fun SocialHome(
             put(key, if (value.avatar.isBlank() && fallbackAvatar.isNotBlank()) value.copy(avatar = fallbackAvatar) else value)
         }
     }
-    val reels = remember(feed) { feed.filter { it.second.reel } }
+    val reels = remember(feed) { feed.filter { it.second.reel || it.second.video.isNotBlank() } }
     val savedPosts = remember(feed, savedCodes) { feed.filter { it.second.code in savedCodes } }
     val likedPosts = remember(feed, likedCodes) { feed.filter { it.second.code in likedCodes } }
     val storyList = names.flatMap { name -> stories[name].orEmpty().map { name to it } }
@@ -291,11 +352,13 @@ internal fun SocialHome(
             isRefreshing = isRefreshing,
             isLoading = isLoadingProfiles,
             onBack = back,
+            onVideos = { onVideos(profile) },
+            onPublicPage = onPublicPage,
             onRefresh = ::triggerRefresh,
             onToggleFollow = ::toggleFollow,
             onOpenUrl = open,
             onOpenStory = { owner ->
-                markStorySeen(owner)
+
                 open("https://www.instagram.com/stories/$owner/")
             },
             onOpenPeekSheet = { showPeekSheet = true },
@@ -325,7 +388,9 @@ internal fun SocialHome(
                     follows = follows,
                     likedCodes = likedCodes,
                     savedCodes = savedCodes,
-                    seenStories = seenStories,
+                    seenStories = stories.filter { (name, items) ->
+                        items.isNotEmpty() && items.all { "$name/${it.id}" in seenStories }
+                    }.keys,
                     cachedCodes = cachedCodes,
                     feedFilter = feedFilter,
                     isRefreshing = isRefreshing,
@@ -340,7 +405,7 @@ internal fun SocialHome(
                     onRefresh = ::triggerRefresh,
                     onOpenUrl = open,
                     onOpenStory = { owner ->
-                        markStorySeen(owner)
+
                         open("https://www.instagram.com/stories/$owner/")
                     },
                     onToggleFollow = ::toggleFollow,
@@ -367,7 +432,9 @@ internal fun SocialHome(
                 )
 
                 InstaTab.REELS -> InstagramReelsScreen(
-                    reels = reels,
+                    candidates = reels,
+                    generation = generation,
+                    loadingFollowed = follows.any { profiles[it] == null },
                     isLoading = isLoadingProfiles,
                     follows = follows,
                     likedCodes = likedCodes,
@@ -396,11 +463,13 @@ internal fun SocialHome(
                     isRefreshing = isRefreshing,
                     isLoading = isLoadingProfiles,
                     onBack = back,
+                    onVideos = { onVideos(null) },
+                    onPublicPage = onPublicPage,
                     onRefresh = ::triggerRefresh,
                     onToggleFollow = ::toggleFollow,
                     onOpenUrl = open,
                     onOpenStory = { owner ->
-                        markStorySeen(owner)
+
                         open("https://www.instagram.com/stories/$owner/")
                     },
                     onOpenPeekSheet = { showPeekSheet = true },

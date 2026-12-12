@@ -23,7 +23,8 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.mustafashakir.peek.app.AppContainer
 import com.mustafashakir.peek.ui.home.SocialHome
-import com.mustafashakir.peek.ui.home.HomeViewModel
+import com.mustafashakir.peek.ui.facebook.FacebookPublicPage
+import com.mustafashakir.peek.ui.instagram.VideoHistoryScreen
 import com.mustafashakir.peek.ui.player.PlayerRoute
 import com.mustafashakir.peek.ui.player.PlayerViewModel
 import com.mustafashakir.peek.ui.viewer.ViewerRoute
@@ -36,11 +37,19 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
     val recentFlow = remember(container) { container.observeRecentContent() }
     val recent by recentFlow.collectAsStateWithLifecycle(emptyList())
     fun open(url: String) {
-        val destination = instagramDestination(url) ?: return
+        val destination = socialDestination(url) ?: return
         if (destination == HomeKey) {
             while (backStack.size > 1) backStack.removeLastOrNull()
         } else if (backStack.lastOrNull() != destination) {
             backStack.add(destination)
+        }
+    }
+    fun videos(owner: String?) { backStack.add(VideoHistoryKey(owner)) }
+    fun page(url: String) {
+        when (val destination = socialDestination(url)) {
+            is FacebookPageKey -> backStack.add(destination)
+            is AccountKey -> backStack.add(PublicPageKey(url))
+            else -> open(url)
         }
     }
     fun regularPop() {
@@ -73,10 +82,12 @@ fun PeekNavigation(container: AppContainer, viewIntentUrl: MutableState<String?>
         ),
         entryProvider = entryProvider {
             entry<HomeKey> {
-                SocialHome(recent, null, null, null, ::open, ::regularPop)
+                SocialHome(recent, null, null, null, ::open, ::regularPop, onVideos = ::videos, onPublicPage = ::page)
             }
-            entry<AccountKey> { key -> SocialHome(recent, key.name, null, null, ::open, ::regularPop) }
-            entry<StoriesKey> { key -> SocialHome(recent, key.name, key.name, key.item, ::open, ::regularPop) }
+            entry<AccountKey> { key -> SocialHome(recent, key.name, null, null, ::open, ::regularPop, onVideos = ::videos, onPublicPage = ::page) }
+            entry<StoriesKey> { key -> SocialHome(recent, key.name, key.name, key.item, ::open, ::regularPop, onVideos = ::videos, onPublicPage = ::page) }
+            entry<VideoHistoryKey> { key -> VideoHistoryScreen(key.owner, ::regularPop, ::open) }
+            entry<FacebookPageKey> { key -> FacebookPublicPage(key.url, ::regularPop) }
             entry<PublicPageKey> { key -> PublicPage(key.url, ::regularPop, ::open) }
             entry<ViewerKey> { key ->
                 val viewerViewModel: ViewerViewModel = viewModel(

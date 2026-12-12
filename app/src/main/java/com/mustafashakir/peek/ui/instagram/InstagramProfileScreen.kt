@@ -88,6 +88,8 @@ internal fun InstagramProfileScreen(
     onPasteFromClipboard: () -> Unit,
     onShareUrl: (String) -> Unit,
     onOpenLinkSettings: (() -> Unit)?,
+    onVideos: () -> Unit = {},
+    onPublicPage: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalInstagramColors.current
@@ -132,8 +134,8 @@ internal fun InstagramProfileScreen(
                             name = username,
                             avatarUrl = viewedProfile?.avatar,
                             hasLiveStory = hasLiveStory,
-                            stat1 = profilePosts.size.toString() to "Posts",
-                            stat2 = reelsOnly.size.toString() to "Reels",
+                            stat1 = (if (profilePosts.isEmpty() && viewedProfile?.accessible != true) "—" else profilePosts.size.toString()) to "Posts",
+                            stat2 = (if (reelsOnly.isEmpty() && viewedProfile?.accessible != true) "—" else reelsOnly.size.toString()) to "Reels",
                             stat3 = (if (isFollowing) "Local" else "Public") to "Feed",
                             displayTitle = "@$username",
                             bio = when {
@@ -145,7 +147,7 @@ internal fun InstagramProfileScreen(
                             onAvatarClick = {
                                 if (hasLiveStory) onOpenStory(username)
                             },
-                            onLinkClick = { onShareUrl("https://www.instagram.com/$username/") },
+                            onLinkClick = { onPublicPage("https://www.instagram.com/$username/") },
                         ) {
                             // Authentic Instagram Profile Action Row
                             Row(
@@ -186,6 +188,9 @@ internal fun InstagramProfileScreen(
                         }
                     }
 
+                    item(key = "account_videos") {
+                        ProfileActionButton("Video links", false, onVideos, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+                    }
                     item(key = "public_tabs") {
                         ProfileTabStrip(
                             selectedIndex = selectedTab,
@@ -276,6 +281,13 @@ internal fun InstagramProfileScreen(
                         }
                     }
 
+                    item(key = "video_history") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ProfileActionButton("Video history", false, onVideos, Modifier.weight(1f))
+                            ProfileActionButton("Facebook pages", false, { onPublicPage("https://www.facebook.com/") }, Modifier.weight(1f))
+                        }
+                    }
                     // Highlights-style Quick Accounts Strip
                     item(key = "local_highlights") {
                         LazyRow(
