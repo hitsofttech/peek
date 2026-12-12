@@ -1,0 +1,424 @@
+package com.mustafashakir.peek.ui.instagram
+
+import android.app.Activity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import coil3.compose.AsyncImage
+import com.mustafashakir.peek.data.instagram.Profile
+import com.mustafashakir.peek.data.instagram.Story
+import com.mustafashakir.peek.ui.theme.Inter
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun InstagramStoryViewer(
+    storyOwner: String,
+    storyId: String?,
+    storyList: List<Pair<String, Story>>,
+    profiles: Map<String, Profile>,
+    storiesLoaded: Boolean,
+    storiesFailed: Boolean,
+    onBack: () -> Unit,
+    onOpenProfile: (String) -> Unit,
+    onMarkSeen: (String) -> Unit,
+    onShareUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevStatus = controller?.isAppearanceLightStatusBars
+        val prevNav = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (prevStatus != null) controller.isAppearanceLightStatusBars = prevStatus
+            if (prevNav != null) controller.isAppearanceLightNavigationBars = prevNav
+        }
+    }
+
+    val start = storyList.indexOfFirst { it.first == storyOwner && (storyId == null || it.second.id == storyId) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        if (start < 0) {
+            StoryUnavailableOrLoading(
+                storyOwner = storyOwner,
+                isLoading = !storiesLoaded && !storiesFailed,
+                onBack = onBack,
+                onOpenProfile = { onOpenProfile(storyOwner) },
+            )
+        } else {
+            key(storyOwner, storyId) {
+                val pager = rememberPagerState(initialPage = start) { storyList.size }
+                val scope = rememberCoroutineScope()
+
+                LaunchedEffect(pager.settledPage) {
+                    storyList.getOrNull(pager.settledPage)?.first?.let(onMarkSeen)
+                }
+
+                HorizontalPager(
+                    state = pager,
+                    key = { "${storyList[it].first}/${storyList[it].second.id}" },
+                    modifier = Modifier.fillMaxSize(),
+                ) { i ->
+                    val (name, item) = storyList[i]
+                    val ownerStories = remember(storyList, name) { storyList.filter { it.first == name } }
+                    val ownerIndex = remember(ownerStories, item.id) {
+                        ownerStories.indexOfFirst { it.second.id == item.id }.coerceAtLeast(0)
+                    }
+                    var storyLiked by remember(item.id) { mutableStateOf(false) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .pointerInput(i, storyList.size) {
+                                detectTapGestures { offset ->
+                                    if (offset.x < size.width * 0.28f && i > 0) {
+                                        scope.launch { pager.animateScrollToPage(i - 1) }
+                                    } else if (offset.x > size.width * 0.72f) {
+                                        if (i < storyList.lastIndex) {
+                                            scope.launch { pager.animateScrollToPage(i + 1) }
+                                        } else {
+                                            onBack()
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
+                        if (item.video.isNotBlank()) {
+                            ReelMediaSurface(
+                                image = item.image,
+                                video = item.video,
+                                active = i == pager.settledPage,
+                                muted = false,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            AsyncImage(
+                                model = item.image,
+                                contentDescription = "Story by $name",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+
+                        // Top Scrim + Progress Segments + Story Header
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent),
+                                    ),
+                                )
+                                .statusBarsPadding()
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            // Segmented Progress Bars
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val segCount = ownerStories.size.coerceAtLeast(1)
+                                repeat(segCount) { segIndex ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.34f)),
+                                    ) {
+                                        if (segIndex <= ownerIndex) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth()
+                                                    .clip(CircleShape)
+                                                    .background(Color.White),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StoryAvatar(
+                                    name = name,
+                                    avatarUrl = profiles[name]?.avatar,
+                                    size = 34.dp,
+                                    ringStyle = AvatarRingStyle.SUBTLE,
+                                    ringBackgroundColor = Color.Black,
+                                    onClick = { onOpenProfile(name) },
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { onOpenProfile(name) },
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "@$name · ${i + 1} / ${storyList.size}",
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(
+                                            fontFamily = Inter,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    )
+                                    if (name in VerifiedPublicAccounts) {
+                                        IgVerifiedBadge(modifier = Modifier.size(13.dp))
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onBack)
+                                        .semantics { contentDescription = "Back" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom Instagram Story Action Bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                    ),
+                                )
+                                .navigationBarsPadding()
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = { onOpenProfile(name) })
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = "View @$name's profile…",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp),
+                                )
+                            }
+                            AnimatedLikeIcon(
+                                liked = storyLiked,
+                                tint = Color.White,
+                                likedTint = Color(0xFFFF3040),
+                                iconSize = 25.dp,
+                                onClick = { storyLiked = !storyLiked },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = { onShareUrl("https://www.instagram.com/stories/$name/${item.id}/") },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                IgSharePlaneIcon(tint = Color.White, modifier = Modifier.size(23.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryUnavailableOrLoading(
+    storyOwner: String,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onOpenProfile: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(14.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f))
+                .clickable(role = Role.Button, onClick = onBack)
+                .semantics { contentDescription = "Back" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(36.dp),
+                )
+                Text(
+                    text = "Loading stories…",
+                    color = Color.White.copy(alpha = 0.9f),
+                    style = TextStyle(fontFamily = Inter, fontSize = 14.5.sp),
+                )
+            } else {
+                StoryAvatar(
+                    name = storyOwner,
+                    avatarUrl = null,
+                    size = 76.dp,
+                    ringStyle = AvatarRingStyle.SUBTLE,
+                    ringBackgroundColor = Color.Black,
+                )
+                Text(
+                    text = "@$storyOwner",
+                    color = Color.White,
+                    style = TextStyle(fontFamily = Inter, fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                )
+                Text(
+                    text = "This story is unavailable without login.",
+                    color = Color.White.copy(alpha = 0.76f),
+                    textAlign = TextAlign.Center,
+                    style = TextStyle(fontFamily = Inter, fontSize = 14.sp, lineHeight = 20.sp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0095F6))
+                            .clickable(role = Role.Button, onClick = onOpenProfile)
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "View profile",
+                            color = Color.White,
+                            style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .clickable(role = Role.Button, onClick = onBack)
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Back",
+                            color = Color.White,
+                            style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

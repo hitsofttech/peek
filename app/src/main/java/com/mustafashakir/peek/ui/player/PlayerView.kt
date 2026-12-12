@@ -87,7 +87,7 @@ import com.mustafashakir.peek.ui.model.ViewerPostUiModel
 import com.mustafashakir.peek.ui.model.ViewerUiState
 import com.mustafashakir.peek.ui.model.mediaItemsOrPrimary
 import com.mustafashakir.peek.ui.theme.GeistMono
-import com.mustafashakir.peek.ui.theme.PeekGround
+import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -293,7 +293,7 @@ private fun MediaContent(
         sheetPeekHeight = sheetPeekHeight,
         sheetShape = RectangleShape,
         sheetDragHandle = {},
-        sheetContainerColor = PeekGround,
+        sheetContainerColor = LocalInstagramColors.current.surfaceElevated,
         sheetShadowElevation = 12.dp,
         containerColor = Color.Black,
         sheetContent = {

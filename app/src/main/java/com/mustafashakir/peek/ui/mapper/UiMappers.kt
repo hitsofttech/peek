@@ -141,6 +141,7 @@ class ViewerUiMapper(private val imageMapper: UiImageMapper) {
             mediaItems = mediaItems,
             initialMediaIndex = requestedMediaIndex(content.url, mediaItems.size),
             sourceUrl = content.url,
+            authorAvatarUrl = (sourceMetadata as? InstagramMetadata)?.authorProfilePictureUrl,
         )
     }
 

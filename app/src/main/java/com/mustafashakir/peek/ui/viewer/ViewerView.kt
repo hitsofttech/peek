@@ -11,14 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -28,9 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
@@ -38,46 +38,48 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mustafashakir.peek.R
 import com.mustafashakir.peek.ui.components.AuthorByline
 import com.mustafashakir.peek.ui.components.CaptionText
 import com.mustafashakir.peek.ui.components.CommentsSection
-import com.mustafashakir.peek.ui.components.PeekBuzzingEyeBadge
 import com.mustafashakir.peek.ui.components.PeekImage
-import com.mustafashakir.peek.ui.components.PeekLockup
+import com.mustafashakir.peek.ui.instagram.AnimatedLikeIcon
+import com.mustafashakir.peek.ui.instagram.IgBookmarkIcon
+import com.mustafashakir.peek.ui.instagram.IgCommentIcon
+import com.mustafashakir.peek.ui.instagram.IgSharePlaneIcon
+import com.mustafashakir.peek.ui.model.ViewerMediaItemUiModel
 import com.mustafashakir.peek.ui.model.ViewerPostUiModel
 import com.mustafashakir.peek.ui.model.ViewerUiState
-import com.mustafashakir.peek.ui.model.ViewerMediaItemUiModel
 import com.mustafashakir.peek.ui.model.mediaItemsOrPrimary
-import com.mustafashakir.peek.ui.theme.Geist
-import com.mustafashakir.peek.ui.theme.GeistMono
+import com.mustafashakir.peek.ui.theme.InstagramStoryRingBrush
 import com.mustafashakir.peek.ui.theme.Inter
-import com.mustafashakir.peek.ui.theme.PeekAccent
-import com.mustafashakir.peek.ui.theme.PeekBorder
-import com.mustafashakir.peek.ui.theme.PeekChip
-import com.mustafashakir.peek.ui.theme.PeekGround
-import com.mustafashakir.peek.ui.theme.PeekInk
-import com.mustafashakir.peek.ui.theme.PeekMuted
-import com.mustafashakir.peek.ui.theme.PeekSecondary
-import com.mustafashakir.peek.ui.theme.PeekTile
+import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -94,10 +96,14 @@ fun ViewerView(
     onDownload: suspend (List<ViewerMediaItemUiModel>) -> Unit = {},
     onShare: suspend (List<ViewerMediaItemUiModel>) -> Unit = {},
 ) {
-    Box(modifier = modifier.fillMaxSize().background(PeekGround), contentAlignment = Alignment.TopCenter) {
-        Column(
-            modifier = Modifier.widthIn(max = 390.dp).fillMaxWidth().fillMaxHeight(),
-        ) {
+    val colors = LocalInstagramColors.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             when (uiState) {
                 is ViewerUiState.Loading -> LoadingViewer(uiState.progress, uiState.message, onBack, onRefresh)
                 is ViewerUiState.Unavailable -> UnavailableViewer(uiState.url, onBack)
@@ -131,6 +137,8 @@ private fun ColumnScope.ViewerContent(
     onDownload: suspend (List<ViewerMediaItemUiModel>) -> Unit,
     onShare: suspend (List<ViewerMediaItemUiModel>) -> Unit,
 ) {
+    val colors = LocalInstagramColors.current
+    val scope = rememberCoroutineScope()
     ViewerHeader(post.isVideo, onBack, onRefresh)
     val scrollState = rememberScrollState()
     val items = post.mediaItemsOrPrimary()
@@ -139,11 +147,15 @@ private fun ColumnScope.ViewerContent(
         pageCount = items::size,
     )
     val currentItem = items[pagerState.currentPage]
+    var liked by remember(post.sourceUrl) { mutableStateOf(false) }
+    var saved by remember(post.sourceUrl) { mutableStateOf(false) }
+
     Column(
-        modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(scrollState).padding(horizontal = 14.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .verticalScroll(scrollState),
     ) {
-        MediaCanvas(post, items, pagerState, onOpenMedia)
         AuthorByline(
             post = post,
             onCopyLink = { onCopyLink(post.sourceUrl) },
@@ -152,6 +164,86 @@ private fun ColumnScope.ViewerContent(
             onShare = { onShare(items) },
             canCopyMedia = currentItem.videoUrl == null,
         )
+        MediaCanvas(post, items, pagerState, onOpenMedia)
+
+        // Authentic Instagram Action Row + Carousel Dots + Quick Download
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedLikeIcon(
+                liked = liked,
+                tint = colors.textPrimary,
+                likedTint = colors.likeRed,
+                onClick = { liked = !liked },
+            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable(role = Role.Button) {
+                        scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                IgCommentIcon(tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable(role = Role.Button) {
+                        scope.launch { onShare(items) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                IgSharePlaneIcon(tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+            }
+
+            // Centered Instagram Carousel Dots
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                if (items.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        repeat(items.size.coerceAtMost(10)) { idx ->
+                            val selected = idx == pagerState.currentPage
+                            Box(
+                                modifier = Modifier
+                                    .size(if (selected) 6.5.dp else 5.5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) colors.accentBlue else colors.textTertiary.copy(alpha = 0.45f)),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) {
+                        scope.launch { onDownload(items) }
+                    }
+                    .semantics { contentDescription = "Download media" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable(role = Role.Button) { saved = !saved },
+                contentAlignment = Alignment.Center,
+            ) {
+                IgBookmarkIcon(saved = saved, tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+            }
+        }
+
         CaptionText(post)
         CommentsSection(
             post = post,
@@ -159,41 +251,62 @@ private fun ColumnScope.ViewerContent(
             scrollOffset = scrollState.value,
             onLoadMore = onLoadMoreComments,
         )
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(22.dp))
     }
 }
 
 @Composable
 private fun ViewerHeader(isVideo: Boolean, onBack: () -> Unit, onRefresh: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Box(
-            modifier = Modifier.size(48.dp).offset(x = (-8).dp).clip(CircleShape).clickable(role = Role.Button, onClick = onBack),
-            contentAlignment = Alignment.CenterStart,
+    val colors = LocalInstagramColors.current
+    Column(modifier = Modifier.fillMaxWidth().background(colors.background)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.back), tint = PeekInk, modifier = Modifier.size(22.dp))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                text = if (isVideo) "▶" else "+",
-                color = PeekAccent,
-                style = TextStyle(fontFamily = GeistMono, fontSize = if (isVideo) 10.sp else 15.sp, fontWeight = FontWeight.Bold),
-            )
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.back),
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(23.dp),
+                )
+            }
             Text(
                 text = stringResource(if (isVideo) R.string.video_preview else R.string.viewing_post),
-                color = PeekInk,
-                style = TextStyle(fontFamily = GeistMono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp),
+                color = colors.textPrimary,
+                style = TextStyle(
+                    fontFamily = Inter,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.2.sp,
+                ),
             )
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onRefresh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.refresh),
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
         }
-        Box(
-            modifier = Modifier.size(48.dp).offset(x = 8.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onRefresh),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.refresh), tint = PeekInk, modifier = Modifier.size(21.dp))
-        }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
     }
 }
 
@@ -204,10 +317,15 @@ private fun MediaCanvas(
     pagerState: PagerState,
     onOpenMedia: (Int) -> Unit,
 ) {
+    val colors = LocalInstagramColors.current
     val coroutineScope = rememberCoroutineScope()
-    val mediaHeight = if (items.any { it.videoUrl != null }) 288.dp else 244.dp
+    val hasVideo = items.any { it.videoUrl != null }
+
     Box(
-        modifier = Modifier.fillMaxWidth().height(mediaHeight).clip(RoundedCornerShape(12.dp)).border(1.dp, PeekBorder, RoundedCornerShape(12.dp)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(if (hasVideo) 0.85f else 1f)
+            .background(colors.shimmerBase),
     ) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
             val item = items[page]
@@ -222,31 +340,55 @@ private fun MediaCanvas(
                 )
                 if (item.videoUrl != null) {
                     Box(
-                        modifier = Modifier.align(Alignment.Center).size(62.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(PeekGround.copy(alpha = 0.91f)).clickable(
-                            role = Role.Button,
-                            onClick = { onOpenMedia(page) },
-                        ),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp)
+                            .shadow(8.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = { onOpenMedia(page) },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.play_video), tint = PeekAccent, modifier = Modifier.size(30.dp))
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.play_video),
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp),
+                        )
                     }
                 }
             }
         }
+
         post.mediaBadge?.let { badge ->
             if (items.size == 1 || badge == "CAROUSEL") {
                 Row(
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp).height(28.dp).clip(CircleShape).background(PeekGround.copy(alpha = 0.91f)).padding(horizontal = 10.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                        .height(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (items[pagerState.currentPage].videoUrl != null) {
-                        Icon(Icons.Rounded.Videocam, contentDescription = null, tint = PeekInk, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Rounded.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                     }
-                    Text(badge, color = PeekInk, style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp))
+                    Text(
+                        text = badge,
+                        color = Color.White,
+                        style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    )
                 }
             }
         }
+
         if (items.size > 1) {
             CarouselButton(
                 icon = Icons.Rounded.ChevronLeft,
@@ -257,7 +399,7 @@ private fun MediaCanvas(
                         pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
                     }
                 },
-                modifier = Modifier.align(Alignment.CenterStart).padding(8.dp),
+                modifier = Modifier.align(Alignment.CenterStart).padding(10.dp),
             )
             CarouselButton(
                 icon = Icons.Rounded.ChevronRight,
@@ -268,24 +410,40 @@ private fun MediaCanvas(
                         pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(items.lastIndex))
                     }
                 },
-                modifier = Modifier.align(Alignment.CenterEnd).padding(8.dp),
+                modifier = Modifier.align(Alignment.CenterEnd).padding(10.dp),
             )
+            // Classic Instagram Top-Right Carousel Counter Pill (`1 / 3`)
             Box(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp).clip(CircleShape).background(PeekInk.copy(alpha = 0.78f)).padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = stringResource(R.string.carousel_position, pagerState.currentPage + 1, items.size),
                     color = Color.White,
-                    style = TextStyle(fontFamily = GeistMono, fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                    style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                 )
             }
         } else {
             post.duration?.let { duration ->
                 Box(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).height(28.dp).clip(CircleShape).background(PeekInk.copy(alpha = 0.85f)).padding(horizontal = 10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(12.dp)
+                        .height(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(duration, color = Color.White, style = TextStyle(fontFamily = GeistMono, fontSize = 9.sp, fontWeight = FontWeight.Bold))
+                    Text(
+                        text = duration,
+                        color = Color.White,
+                        style = TextStyle(fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    )
                 }
             }
         }
@@ -294,7 +452,7 @@ private fun MediaCanvas(
 
 @Composable
 private fun CarouselButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -302,46 +460,60 @@ private fun CarouselButton(
 ) {
     Box(
         modifier = modifier
-            .size(36.dp)
-            .shadow(4.dp, CircleShape)
+            .size(34.dp)
             .clip(CircleShape)
-            .background(PeekGround.copy(alpha = if (enabled) 0.92f else 0.55f))
+            .background(Color.Black.copy(alpha = if (enabled) 0.56f else 0.22f))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
             contentDescription = contentDescription,
-            tint = if (enabled) PeekInk else PeekMuted,
-            modifier = Modifier.size(24.dp),
+            tint = Color.White.copy(alpha = if (enabled) 0.95f else 0.4f),
+            modifier = Modifier.size(22.dp),
         )
     }
 }
 
 @Composable
 private fun LoadingViewer(progress: Float, message: String, onBack: () -> Unit, onRefresh: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+    val colors = LocalInstagramColors.current
+    Column(Modifier.fillMaxSize().background(colors.background)) {
         LoadingHeader(onBack, onRefresh)
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PeekBuzzingEyeBadge()
-            Spacer(Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .size(78.dp)
+                    .clip(CircleShape)
+                    .border(2.5.dp, InstagramStoryRingBrush, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = colors.accentBlue,
+                    trackColor = colors.surfaceVariant,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(44.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
             Text(
                 text = stringResource(R.string.peeking_title),
-                color = PeekInk,
-                style = TextStyle(fontFamily = Geist, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.1).sp),
+                color = colors.textPrimary,
+                style = TextStyle(fontFamily = Inter, fontSize = 20.sp, fontWeight = FontWeight.Bold),
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.peeking_subtitle),
-                color = PeekSecondary,
-                style = TextStyle(fontFamily = Inter, fontSize = 14.sp),
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+                style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp),
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
             LoadingProgressCard(progress, message)
         }
         LoadingFooter(onBack)
@@ -350,28 +522,44 @@ private fun LoadingViewer(progress: Float, message: String, onBack: () -> Unit, 
 
 @Composable
 private fun LoadingHeader(onBack: () -> Unit, onRefresh: () -> Unit) {
+    val colors = LocalInstagramColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         LoadingHeaderPill(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.back), tint = PeekInk, modifier = Modifier.size(18.dp))
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.back),
+                tint = colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
-        PeekLockup()
+        Text(
+            text = "Vista",
+            color = colors.textPrimary,
+            style = TextStyle(fontFamily = Inter, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+        )
         LoadingHeaderPill(onClick = onRefresh) {
-            Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.refresh), tint = PeekInk, modifier = Modifier.size(18.dp))
+            Icon(
+                Icons.Rounded.Refresh,
+                contentDescription = stringResource(R.string.refresh),
+                tint = colors.textPrimary,
+                modifier = Modifier.size(19.dp),
+            )
         }
     }
 }
 
 @Composable
 private fun LoadingHeaderPill(onClick: () -> Unit, content: @Composable () -> Unit) {
+    val colors = LocalInstagramColors.current
     Box(
         modifier = Modifier
             .size(38.dp)
             .clip(CircleShape)
-            .background(PeekChip)
+            .background(colors.surfaceVariant)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -381,66 +569,78 @@ private fun LoadingHeaderPill(onClick: () -> Unit, content: @Composable () -> Un
 
 @Composable
 private fun LoadingProgressCard(progress: Float, message: String) {
-    val animatedProgress by animateFloatAsState(targetValue = progress.coerceIn(0f, 1f), animationSpec = tween(300), label = "loadingProgress")
+    val colors = LocalInstagramColors.current
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(300),
+        label = "loadingProgress",
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(PeekChip)
-            .padding(start = 16.dp, top = 16.dp, end = 14.dp, bottom = 16.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceVariant)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = stringResource(R.string.fetching_post_label),
-                color = PeekSecondary,
-                style = TextStyle(fontFamily = GeistMono, fontSize = 9.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp),
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
             )
             Text(
                 text = "${(animatedProgress * 100).roundToInt()}%",
-                color = PeekAccent,
-                style = TextStyle(fontFamily = GeistMono, fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                color = colors.accentBlue,
+                style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.Bold),
             )
         }
-        Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(PeekBorder)) {
+        Box(modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.divider)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(animatedProgress)
                     .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(PeekAccent),
+                    .background(colors.accentBlue),
             )
         }
-        Text(text = message, color = PeekSecondary, style = TextStyle(fontFamily = Inter, fontSize = 12.sp))
+        if (message.isNotBlank()) {
+            Text(
+                text = message,
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp),
+            )
+        }
     }
 }
 
 @Composable
 private fun LoadingFooter(onBack: () -> Unit) {
+    val colors = LocalInstagramColors.current
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = stringResource(R.string.loading_hint),
-            color = PeekMuted,
-            style = TextStyle(fontFamily = Inter, fontSize = 12.sp),
+            color = colors.textSecondary,
+            style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp),
         )
         Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, PeekBorder, RoundedCornerShape(50))
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.surfaceVariant)
                 .clickable(role = Role.Button, onClick = onBack)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Rounded.Close, contentDescription = null, tint = PeekInk, modifier = Modifier.size(14.dp))
+            Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(15.dp))
             Text(
                 text = stringResource(R.string.cancel),
-                color = PeekInk,
-                style = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                color = colors.textPrimary,
+                style = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
             )
         }
     }
@@ -448,72 +648,64 @@ private fun LoadingFooter(onBack: () -> Unit) {
 
 @Composable
 private fun UnavailableViewer(url: String, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+    val colors = LocalInstagramColors.current
+    Column(Modifier.fillMaxSize().background(colors.background)) {
         UnsupportedHeader(onBack)
         Column(
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                modifier = Modifier.size(76.dp).clip(CircleShape).background(PeekTile),
+                modifier = Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = PeekAccent, modifier = Modifier.size(34.dp))
+                Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(32.dp))
             }
-            Spacer(Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.height(27.dp).clip(CircleShape).background(PeekChip).padding(horizontal = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = PeekSecondary, modifier = Modifier.size(13.dp))
-                Text(
-                    text = stringResource(R.string.unsupported_link_label),
-                    color = PeekSecondary,
-                    style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.unsupported_link_title),
                 modifier = Modifier.fillMaxWidth(),
-                color = PeekInk,
+                color = colors.textPrimary,
                 textAlign = TextAlign.Center,
-                style = TextStyle(fontFamily = Geist, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-1.1).sp),
+                style = TextStyle(fontFamily = Inter, fontSize = 20.sp, fontWeight = FontWeight.Bold),
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.unsupported_link_description),
                 modifier = Modifier.fillMaxWidth(),
-                color = PeekSecondary,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center,
-                style = TextStyle(fontFamily = Inter, fontSize = 14.sp, lineHeight = 20.sp),
+                style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, lineHeight = 20.sp),
             )
             Spacer(Modifier.height(18.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(PeekChip).padding(horizontal = 15.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
-                    modifier = Modifier.size(34.dp).clip(CircleShape).background(PeekGround),
+                    modifier = Modifier.size(34.dp).clip(CircleShape).background(colors.background),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Link, contentDescription = null, tint = PeekAccent, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = stringResource(R.string.link_source),
-                        color = PeekSecondary,
-                        style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp),
+                        color = colors.textSecondary,
+                        style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                     )
                     Text(
                         text = url,
-                        color = PeekInk,
+                        color = colors.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFamily = Inter, fontSize = 11.sp, lineHeight = 15.sp),
+                        style = TextStyle(fontFamily = Inter, fontSize = 12.sp, lineHeight = 16.sp),
                     )
                 }
             }
@@ -523,14 +715,18 @@ private fun UnavailableViewer(url: String, onBack: () -> Unit) {
             horizontalArrangement = Arrangement.Center,
         ) {
             Row(
-                modifier = Modifier.clip(CircleShape).border(1.dp, PeekBorder, CircleShape).clickable(role = Role.Button, onClick = onBack).padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.accentBlue)
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .padding(horizontal = 20.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Rounded.Home, contentDescription = null, tint = PeekInk, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.Home, contentDescription = null, tint = colors.onAccentBlue, modifier = Modifier.size(16.dp))
                 Text(
                     text = stringResource(R.string.home),
-                    color = PeekInk,
+                    color = colors.onAccentBlue,
                     style = TextStyle(fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -540,20 +736,35 @@ private fun UnavailableViewer(url: String, onBack: () -> Unit) {
 
 @Composable
 private fun UnsupportedHeader(onBack: () -> Unit) {
+    val colors = LocalInstagramColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         LoadingHeaderPill(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.back), tint = PeekInk, modifier = Modifier.size(18.dp))
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.back),
+                tint = colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
-        PeekLockup()
+        Text(
+            text = "Vista",
+            color = colors.textPrimary,
+            style = TextStyle(fontFamily = Inter, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+        )
         Box(
-            modifier = Modifier.size(38.dp).clip(CircleShape).background(PeekChip),
+            modifier = Modifier.size(38.dp).clip(CircleShape).background(colors.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = stringResource(R.string.more_options), tint = PeekSecondary, modifier = Modifier.size(20.dp))
+            Icon(
+                Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.more_options),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

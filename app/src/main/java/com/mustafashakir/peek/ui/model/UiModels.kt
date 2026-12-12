@@ -66,6 +66,7 @@ data class ViewerPostUiModel(
     val mediaItems: List<ViewerMediaItemUiModel> = emptyList(),
     val initialMediaIndex: Int = 0,
     val sourceUrl: String = "",
+    val authorAvatarUrl: String? = null,
 )
 
 @Immutable

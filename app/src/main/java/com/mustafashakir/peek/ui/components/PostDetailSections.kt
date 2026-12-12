@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,16 +24,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,34 +44,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mustafashakir.peek.R
 import com.mustafashakir.peek.ui.model.CommentUiModel
+import com.mustafashakir.peek.ui.model.UiImage
 import com.mustafashakir.peek.ui.model.ViewerPostUiModel
-import com.mustafashakir.peek.ui.theme.Geist
-import com.mustafashakir.peek.ui.theme.GeistMono
+import com.mustafashakir.peek.ui.theme.InstagramStoryRingBrush
 import com.mustafashakir.peek.ui.theme.Inter
-import com.mustafashakir.peek.ui.theme.PeekAccent
-import com.mustafashakir.peek.ui.theme.PeekBorder
-import com.mustafashakir.peek.ui.theme.PeekChip
-import com.mustafashakir.peek.ui.theme.PeekGround
-import com.mustafashakir.peek.ui.theme.PeekInk
-import com.mustafashakir.peek.ui.theme.PeekMuted
-import com.mustafashakir.peek.ui.theme.PeekSecondary
-import com.mustafashakir.peek.ui.theme.PeekTile
-import androidx.compose.ui.res.stringResource
+import com.mustafashakir.peek.ui.theme.LocalInstagramColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -84,19 +81,53 @@ fun AuthorByline(
     modifier: Modifier = Modifier,
     canCopyMedia: Boolean = true,
 ) {
+    val colors = LocalInstagramColors.current
     var expanded by remember { mutableStateOf(false) }
+    val initial = post.authorName.removePrefix("@").firstOrNull()?.uppercaseChar()?.toString() ?: "V"
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(34.dp).clip(CircleShape).background(PeekTile), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Person, contentDescription = null, tint = PeekSecondary, modifier = Modifier.size(17.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .border(1.5.dp, InstagramStoryRingBrush, CircleShape)
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF405DE6), Color(0xFFDD2A7B)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    color = Color.White,
+                    style = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                )
+                post.authorAvatarUrl?.takeIf { it.isNotBlank() }?.let { avatarUrl ->
+                    PeekImage(
+                        image = UiImage.Url(avatarUrl),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(post.authorName, color = PeekInk, style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
-                Text(post.authorMetadata, color = PeekMuted, style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = post.authorName,
+                    color = colors.textPrimary,
+                    style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    text = post.authorMetadata,
+                    color = colors.textSecondary,
+                    style = TextStyle(fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                )
             }
             EllipsisToggleButton(expanded = expanded, onToggle = { expanded = !expanded })
         }
@@ -111,7 +142,7 @@ fun AuthorByline(
                 onDownload = onDownload,
                 onShare = onShare,
                 canCopyMedia = canCopyMedia,
-                modifier = Modifier.padding(top = 8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
     }
@@ -119,19 +150,33 @@ fun AuthorByline(
 
 @Composable
 private fun EllipsisToggleButton(expanded: Boolean, onToggle: () -> Unit) {
-    val backgroundColor by animateColorAsState(if (expanded) PeekAccent else PeekGround, label = "ellipsisBackground")
-    val iconTint by animateColorAsState(if (expanded) PeekGround else PeekAccent, label = "ellipsisTint")
-    val borderAlpha by animateFloatAsState(if (expanded) 0f else 1f, label = "ellipsisBorderAlpha")
+    val colors = LocalInstagramColors.current
+    val backgroundColor by animateColorAsState(
+        if (expanded) colors.accentBlue else Color.Transparent,
+        label = "ellipsisBackground",
+    )
+    val iconTint by animateColorAsState(
+        if (expanded) colors.onAccentBlue else colors.textPrimary,
+        label = "ellipsisTint",
+    )
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(34.dp)
+            .clip(CircleShape)
             .background(backgroundColor)
-            .border(1.dp, PeekBorder.copy(alpha = borderAlpha), RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.media_options), onClick = onToggle),
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.media_options),
+                onClick = onToggle,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Rounded.MoreHoriz, contentDescription = stringResource(R.string.media_options), tint = iconTint, modifier = Modifier.size(16.dp))
+        Icon(
+            Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.media_options),
+            tint = iconTint,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -144,15 +189,16 @@ private fun UtilityActionsRow(
     canCopyMedia: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalInstagramColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(62.dp)
+            .height(64.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(PeekChip)
-            .border(1.dp, PeekBorder, RoundedCornerShape(12.dp))
+            .background(colors.surfaceVariant)
+            .border(0.5.dp, colors.divider, RoundedCornerShape(12.dp))
             .padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         UtilityActionButton(Icons.Rounded.Link, stringResource(R.string.copy_link), onCopyLink, Modifier.weight(1f))
         if (canCopyMedia) {
@@ -170,11 +216,18 @@ private fun UtilityActionButton(
     onClick: suspend () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalInstagramColors.current
     var activated by remember { mutableStateOf(false) }
     var processing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val backgroundColor by animateColorAsState(if (activated) PeekAccent else PeekGround, label = "actionBackground")
-    val contentColor by animateColorAsState(if (activated) PeekGround else PeekSecondary, label = "actionContent")
+    val backgroundColor by animateColorAsState(
+        if (activated) colors.accentBlue else colors.background,
+        label = "actionBackground",
+    )
+    val contentColor by animateColorAsState(
+        if (activated) colors.onAccentBlue else colors.textPrimary,
+        label = "actionContent",
+    )
     val scale by animateFloatAsState(if (activated) 0.96f else 1f, label = "actionScale")
     Column(
         modifier = modifier
@@ -200,14 +253,18 @@ private fun UtilityActionButton(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(17.dp))
-        Text(label, color = contentColor, style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold))
+        Text(
+            text = label,
+            color = contentColor,
+            style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        )
         AnimatedVisibility(
             visible = processing,
             enter = fadeIn(animationSpec = tween(120)),
             exit = fadeOut(animationSpec = tween(120)),
         ) {
             LinearProgressIndicator(
-                modifier = Modifier.padding(top = 5.dp).width(24.dp).height(2.dp).clip(RoundedCornerShape(999.dp)),
+                modifier = Modifier.padding(top = 4.dp).width(24.dp).height(2.dp).clip(RoundedCornerShape(999.dp)),
                 color = contentColor,
                 trackColor = contentColor.copy(alpha = 0.22f),
                 strokeCap = StrokeCap.Round,
@@ -218,11 +275,20 @@ private fun UtilityActionButton(
 
 @Composable
 fun CaptionText(post: ViewerPostUiModel) {
+    val colors = LocalInstagramColors.current
+    val annotated = buildAnnotatedString {
+        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.textPrimary)) {
+            append(post.authorName)
+        }
+        append("  ")
+        withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = colors.textPrimary)) {
+            append(post.title)
+        }
+    }
     Text(
-        text = post.title,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-        color = PeekInk,
-        style = TextStyle(fontFamily = Inter, fontSize = 12.sp, lineHeight = 16.sp),
+        text = annotated,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, lineHeight = 19.sp),
     )
 }
 
@@ -233,10 +299,27 @@ fun CommentsSection(
     scrollOffset: Int,
     onLoadMore: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.thread), color = PeekInk, style = TextStyle(fontFamily = Geist, fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
-            Text(stringResource(R.string.comments_count, post.commentCount), color = PeekMuted, style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp))
+    val colors = LocalInstagramColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.thread),
+                color = colors.textPrimary,
+                style = TextStyle(fontFamily = Inter, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            )
+            Text(
+                text = stringResource(R.string.comments_count, post.commentCount),
+                color = colors.textSecondary,
+                style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            )
         }
         post.comments.forEachIndexed { index, comment ->
             CommentThread(comment, accentLine = index == 0)
@@ -257,6 +340,7 @@ private fun CommentPaginationSentinel(
     scrollOffset: Int,
     onLoadMore: () -> Unit,
 ) {
+    val colors = LocalInstagramColors.current
     val rootView = LocalView.current
     var lastRequestedScrollOffset by remember { mutableIntStateOf(-1) }
     Box(
@@ -274,20 +358,17 @@ private fun CommentPaginationSentinel(
     ) {
         Text(
             text = if (isLoading) "Loading more comments…" else "Scroll for more comments",
-            color = PeekMuted,
-            style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp, fontWeight = FontWeight.SemiBold),
+            color = colors.textSecondary,
+            style = TextStyle(fontFamily = Inter, fontSize = 12.sp, fontWeight = FontWeight.Medium),
         )
     }
 }
 
 @Composable
 fun CommentThread(comment: CommentUiModel, accentLine: Boolean) {
-    val lineColor = if (accentLine) PeekMuted else PeekBorder
     Column(
-        modifier = Modifier.fillMaxWidth().drawBehind {
-            drawLine(lineColor, start = Offset(0f, 0f), end = Offset(0f, size.height), strokeWidth = 2.dp.toPx())
-        }.padding(start = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         CommentRow(comment, isReply = false)
         comment.replies.forEach { CommentRow(it, isReply = true) }
@@ -296,14 +377,56 @@ fun CommentThread(comment: CommentUiModel, accentLine: Boolean) {
 
 @Composable
 fun CommentRow(comment: CommentUiModel, isReply: Boolean) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(start = if (isReply) 30.dp else 0.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+    val colors = LocalInstagramColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (isReply) 38.dp else 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(comment.author, color = PeekInk, style = TextStyle(fontFamily = Inter, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
-            Text(comment.age, color = PeekMuted, style = TextStyle(fontFamily = GeistMono, fontSize = 8.sp))
+        Box(
+            modifier = Modifier
+                .size(if (isReply) 26.dp else 32.dp)
+                .clip(CircleShape)
+                .background(if (comment.isCreator) colors.accentBlueContainer else colors.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = comment.initial.ifBlank { comment.author.firstOrNull()?.uppercaseChar()?.toString() ?: "U" },
+                color = if (comment.isCreator) colors.accentBlue else colors.textPrimary,
+                style = TextStyle(
+                    fontFamily = Inter,
+                    fontSize = if (isReply) 10.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
         }
-        Text(comment.body, modifier = Modifier.fillMaxWidth(), color = PeekInk, style = TextStyle(fontFamily = Inter, fontSize = 13.sp, lineHeight = 18.sp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = comment.author,
+                    color = colors.textPrimary,
+                    style = TextStyle(fontFamily = Inter, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    text = comment.age,
+                    color = colors.textSecondary,
+                    style = TextStyle(fontFamily = Inter, fontSize = 11.5.sp),
+                )
+            }
+            Text(
+                text = comment.body,
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.textPrimary,
+                style = TextStyle(fontFamily = Inter, fontSize = 13.5.sp, lineHeight = 18.5.sp),
+            )
+        }
     }
 }

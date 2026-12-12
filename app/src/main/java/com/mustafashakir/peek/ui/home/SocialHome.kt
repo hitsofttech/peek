@@ -1,60 +1,193 @@
 package com.mustafashakir.peek.ui.home
 
-import com.mustafashakir.peek.domain.model.*
-import com.mustafashakir.peek.data.instagram.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.People
+import android.content.ClipData
+import android.content.Intent
 import android.net.Uri
-import android.widget.VideoView
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.pager.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import coil3.compose.AsyncImage
-import kotlinx.coroutines.*
+import com.mustafashakir.peek.data.instagram.FeaturedReels
+import com.mustafashakir.peek.data.instagram.FeedItem
+import com.mustafashakir.peek.data.instagram.Profile
+import com.mustafashakir.peek.data.instagram.PublicFeed
+import com.mustafashakir.peek.data.instagram.Story
+import com.mustafashakir.peek.domain.model.InstagramMetadata
+import com.mustafashakir.peek.domain.model.LinkKind
+import com.mustafashakir.peek.domain.model.MediaLocation
+import com.mustafashakir.peek.domain.model.RecentContent
+import com.mustafashakir.peek.domain.usecase.ExtractUrlFromTextUseCase
+import com.mustafashakir.peek.ui.instagram.ActivityBottomSheet
+import com.mustafashakir.peek.ui.instagram.DirectLinksBottomSheet
+import com.mustafashakir.peek.ui.instagram.FeedFilter
+import com.mustafashakir.peek.ui.instagram.InstaTab
+import com.mustafashakir.peek.ui.instagram.InstagramBottomNavBar
+import com.mustafashakir.peek.ui.instagram.InstagramExploreScreen
+import com.mustafashakir.peek.ui.instagram.InstagramHomeFeed
+import com.mustafashakir.peek.ui.instagram.InstagramProfileScreen
+import com.mustafashakir.peek.ui.instagram.InstagramReelsScreen
+import com.mustafashakir.peek.ui.instagram.InstagramStoryViewer
+import com.mustafashakir.peek.ui.instagram.PeekLinkBottomSheet
+import com.mustafashakir.peek.ui.instagram.PostOptionsBottomSheet
+import com.mustafashakir.peek.ui.instagram.SettingsBottomSheet
+import com.mustafashakir.peek.ui.theme.LocalInstagramColors
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.IOException
 
-private val ink = Color(0xff1b2422)
-private val paper = Color(0xfffafaf7)
-private val accent = Color(0xff006951)
-
 @Composable
-internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwner: String?, storyId: String?, open: (String) -> Unit, back: () -> Unit,
+internal fun SocialHome(
+    recents: List<RecentContent>,
+    profile: String?,
+    storyOwner: String?,
+    storyId: String?,
+    open: (String) -> Unit,
+    back: () -> Unit,
     loadProfile: suspend (String) -> Profile = PublicFeed::profile,
     loadStories: suspend (String) -> List<Story> = PublicFeed::stories,
 ) {
     val context = LocalContext.current
-    val store = remember { context.getSharedPreferences("local_following", 0) }
-    var follows by remember { mutableStateOf(store.getStringSet("accounts", emptySet()).orEmpty().toSet()) }
-    DisposableEffect(store) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val colors = LocalInstagramColors.current
+
+    val followStore = remember { context.getSharedPreferences("local_following", 0) }
+    var follows by remember {
+        mutableStateOf(followStore.getStringSet("accounts", emptySet()).orEmpty().toSet())
+    }
+    DisposableEffect(followStore) {
         val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, changed ->
             if (changed == "accounts") follows = prefs.getStringSet(changed, emptySet()).orEmpty().toSet()
         }
-        store.registerOnSharedPreferenceChangeListener(observer)
-        onDispose { store.unregisterOnSharedPreferenceChangeListener(observer) }
+        followStore.registerOnSharedPreferenceChangeListener(observer)
+        onDispose { followStore.unregisterOnSharedPreferenceChangeListener(observer) }
     }
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
-    val scope = rememberCoroutineScope()
+
+    val uiStore = remember { context.getSharedPreferences("vista_ui_state", 0) }
+    var likedCodes by remember {
+        mutableStateOf(uiStore.getStringSet("liked_codes", emptySet()).orEmpty().toSet())
+    }
+    var savedCodes by remember {
+        mutableStateOf(uiStore.getStringSet("saved_codes", emptySet()).orEmpty().toSet())
+    }
+    var seenStories by remember {
+        mutableStateOf(uiStore.getStringSet("seen_stories", emptySet()).orEmpty().toSet())
+    }
+
+    fun toggleFollow(account: String) {
+        follows = if (account in follows) follows - account else follows + account
+        followStore.edit().putStringSet("accounts", follows).apply()
+    }
+
+    fun toggleLike(code: String) {
+        likedCodes = if (code in likedCodes) likedCodes - code else likedCodes + code
+        uiStore.edit().putStringSet("liked_codes", likedCodes).apply()
+    }
+
+    fun ensureLiked(code: String) {
+        if (code !in likedCodes) {
+            likedCodes = likedCodes + code
+            uiStore.edit().putStringSet("liked_codes", likedCodes).apply()
+        }
+    }
+
+    fun toggleSave(code: String) {
+        val saving = code !in savedCodes
+        savedCodes = if (saving) savedCodes + code else savedCodes - code
+        uiStore.edit().putStringSet("saved_codes", savedCodes).apply()
+        Toast.makeText(context, if (saving) "Saved locally" else "Removed from saved", Toast.LENGTH_SHORT).show()
+    }
+
+    fun markStorySeen(owner: String) {
+        if (owner !in seenStories) {
+            seenStories = seenStories + owner
+            uiStore.edit().putStringSet("seen_stories", seenStories).apply()
+        }
+    }
+
+    fun shareUrl(url: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share via")) }
+    }
+
+    fun copyLink(url: String) {
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Instagram link", url)))
+            Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val openLinkSettings: (() -> Unit)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        {
+            val settings = Intent(
+                Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                Uri.parse("package:" + context.packageName),
+            )
+            runCatching { context.startActivity(settings) }
+        }
+    } else {
+        null
+    }
+
     var pasteError by remember { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableStateOf("Home") }
-    var query by rememberSaveable { mutableStateOf("") }
+    var activeTab by rememberSaveable { mutableStateOf(InstaTab.HOME) }
+    var feedFilter by rememberSaveable { mutableStateOf(FeedFilter.FOR_YOU) }
+    var exploreQuery by rememberSaveable { mutableStateOf("") }
     var generation by remember { mutableIntStateOf(0) }
+    var isRefreshing by remember { mutableStateOf(false) }
+
+    var showPeekSheet by remember { mutableStateOf(false) }
+    var showActivitySheet by remember { mutableStateOf(false) }
+    var showDirectLinksSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var optionsPost by remember { mutableStateOf<Pair<Profile, FeedItem>?>(null) }
+
+    val homeListState = rememberLazyListState()
+
+    fun pasteFromClipboard() {
+        scope.launch {
+            val data = clipboard.getClipEntry()?.clipData
+            val raw = data?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+            val link = ExtractUrlFromTextUseCase()(raw)
+            pasteError = link == null || Uri.parse(link).host !in setOf("instagram.com", "www.instagram.com")
+            if (!pasteError && link != null) open(link)
+        }
+    }
+
+    fun triggerRefresh() {
+        isRefreshing = true
+        generation++
+        scope.launch {
+            delay(650)
+            isRefreshing = false
+        }
+    }
+
     val names = when {
         storyOwner != null -> (listOf(storyOwner) + follows.sorted() + PublicFeed.suggestions).distinct()
         profile != null -> listOf(profile)
@@ -63,20 +196,33 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
     val profiles = remember(names, generation) { mutableStateMapOf<String, Profile>() }
     val stories = remember(names, generation) { mutableStateMapOf<String, List<Story>>() }
     val failedStories = remember(names, generation) { mutableStateListOf<String>() }
+
     LaunchedEffect(names, generation) {
         names.chunked(3).forEach { group ->
-            coroutineScope { group.forEach { name -> launch {
-                val user = loadProfile(name)
-                profiles[name] = user
-                if (user.accessible && user.id.matches(Regex("[0-9]+"))) {
-                    try { stories[name] = loadStories(user.id) }
-                    catch (e: IOException) { failedStories.add(name) }
-                    catch (e: org.json.JSONException) { failedStories.add(name) }
-                } else failedStories.add(name)
-            } } }
+            coroutineScope {
+                group.forEach { name ->
+                    launch {
+                        val user = loadProfile(name)
+                        profiles[name] = user
+                        if (user.accessible && user.id.matches(Regex("[0-9]+"))) {
+                            try {
+                                stories[name] = loadStories(user.id)
+                            } catch (_: IOException) {
+                                failedStories.add(name)
+                            } catch (_: org.json.JSONException) {
+                                failedStories.add(name)
+                            }
+                        } else {
+                            failedStories.add(name)
+                        }
+                    }
+                }
+            }
         }
     }
+
     val accounts = names.mapNotNull { profiles[it] }
+    val isLoadingProfiles = accounts.size < names.size
     val liveFeed = (0 until (accounts.maxOfOrNull { it.items.size } ?: 0)).flatMap { i ->
         accounts.mapNotNull { a -> a.items.getOrNull(i)?.let { a to it } }
     }
@@ -85,125 +231,263 @@ internal fun SocialHome(recents: List<RecentContent>, profile: String?, storyOwn
         val meta = content.sourceMetadata as? InstagramMetadata ?: return@mapNotNull null
         if (profile != null && !profile.equals(meta.authorUsername, true)) return@mapNotNull null
         val picture = (content.thumbnail as? MediaLocation.Remote)?.url.orEmpty()
-        val post = FeedItem(meta.code, picture, content.title, content.kind == LinkKind.Video,
-            meta.videoVariants.firstOrNull()?.url.orEmpty())
+        val post = FeedItem(
+            meta.code,
+            picture,
+            content.title,
+            content.kind == LinkKind.Video,
+            meta.videoVariants.firstOrNull()?.url.orEmpty(),
+        )
         Profile(meta.authorUsername, meta.authorProfilePictureUrl.orEmpty(), emptyList(), meta.authorId, true) to post
     }
+    val cachedCodes = remember(cached) { cached.map { it.second.code }.toSet() }
     val featured = FeaturedReels.entries.filter { profile == null || profile == it.first.name }
-    val feed = (liveFeed + cached + featured).distinctBy { it.second.code }
+    val feed = (liveFeed + cached + featured)
+        .distinctBy { it.second.code }
         .sortedByDescending { it.first.name in follows }
-    val storyList = names.flatMap { name -> stories[name].orEmpty().map { name to it } }
-    Surface(color = paper, contentColor = ink, modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (profile != null || storyOwner != null) TextButton(onClick = back) { Text("Back") }
-                Text(profile?.let { "@$it" } ?: "Vista", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                if (profile != null) TextButton(onClick = {
-                    follows = if (profile in follows) follows - profile else follows + profile
-                    store.edit().putStringSet("accounts", follows).apply()
-                }) { Text(if (profile in follows) "Following" else "Follow") }
-                if (profile == null && storyOwner == null) IconButton(onClick = {
-                    scope.launch {
-                        val data = clipboard.getClipEntry()?.clipData
-                        val raw = data?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
-                        val link = com.mustafashakir.peek.domain.usecase.ExtractUrlFromTextUseCase()(raw)
-                        pasteError = link == null || Uri.parse(link).host !in setOf("instagram.com", "www.instagram.com")
-                        if (!pasteError && link != null) open(link)
-                    }
-                }) { Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard") }
-                TextButton(onClick = { generation++ }) { Text("Refresh") }
-            }
-            if (pasteError) Text("Copy a valid web link, then try again", Modifier.padding(horizontal = 12.dp))
-            if (storyOwner != null) {
-                val start = storyList.indexOfFirst { it.first == storyOwner && (storyId == null || it.second.id == storyId) }
-                if (start < 0) {
-                    Text(if (storyOwner !in stories && storyOwner !in failedStories) "Loading stories…" else "This story is unavailable without login.", Modifier.padding(16.dp))
-                } else key(storyOwner, storyId) {
-                    val pager = rememberPagerState(initialPage = start) { storyList.size }
-                    HorizontalPager(pager, key = { storyList[it].first + "/" + storyList[it].second.id }) { i ->
-                        val (name, item) = storyList[i]
-                        Column { Text("@$name · ${i + 1} / ${storyList.size}"); Media(item.image, item.video, i == pager.settledPage, Modifier.fillMaxSize()) }
-                    }
-                }
-            } else {
-                Box(Modifier.weight(1f)) { Column {
-                if (profile == null && tab == "Accounts") {
-                    if (android.os.Build.VERSION.SDK_INT >= 31) TextButton(onClick = {
-                        val settings = android.content.Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
-                            Uri.parse("package:" + context.packageName))
-                        context.startActivity(settings)
-                    }) { Text("Set up Instagram links") }
-                    val name = query.trim().removePrefix("@").lowercase()
-                    OutlinedTextField(query, { query = it }, label = { Text("Instagram username") }, singleLine = true, modifier = Modifier.padding(12.dp))
-                    TextButton(enabled = PublicFeed.handle.matches(name), onClick = { open("https://www.instagram.com/$name/") }) { Text("Open profile") }
-                    LazyColumn { items(names) { n -> TextButton(onClick = { open("https://www.instagram.com/$n/") }) { Text("@$n" + if (n in follows) " · Following" else "") } } }
-                } else if (profile == null && tab == "Reels") {
-                    val reels = feed.filter { it.second.reel }
-                    if (reels.isEmpty()) Text(if (accounts.size < names.size) "Loading reels…" else "No public reels available.", Modifier.padding(16.dp))
-                    else {
-                        val pager = rememberPagerState { reels.size }
-                        VerticalPager(pager, key = { reels[it].second.code }) { i ->
-                            val (author, post) = reels[i]
-                            Column { TextButton(onClick = { open(post.url) }) { Text("@${author.name} · Open reel") }
-                                Text(post.caption, Modifier.padding(horizontal = 12.dp), maxLines = 3)
-                                val active = pager.settledPage == i
-                                var video by remember(post.url, post.video) { mutableStateOf(post.video) }
-                                LaunchedEffect(active, post.url) {
-                                    if (active && video.isBlank()) {
-                                        try {
-                                            video = com.mustafashakir.peek.data.instagram.InstagramDirectPageLoader()
-                                                .resolve(post.url).videoVersions.firstOrNull()?.url.orEmpty()
-                                        } catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { /* The preview and post viewer remain available. */ }
-                                    }
-                                }
-                                Media(post.image, video, active, Modifier.fillMaxSize()) }
-                        }
-                    }
-                } else LazyColumn {
-                    item { Text("Stories", Modifier.padding(12.dp), style = MaterialTheme.typography.titleMedium) }
-                    item { LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(names.filter { stories[it].orEmpty().isNotEmpty() }) { n ->
-                            Column(Modifier.clickable { open("https://www.instagram.com/stories/$n/") }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                AsyncImage(profiles[n]?.avatar, n, Modifier.size(58.dp).clip(CircleShape).background(accent), contentScale = ContentScale.Crop)
-                                Text(n)
-                            }
-                        }
-                    } }
-                    if (storyList.isEmpty()) item { Text(if (stories.size + failedStories.size < names.size) "Checking public stories…" else "No stories available without login.", Modifier.padding(horizontal = 12.dp)) }
-                    item { Text(if (profile == null) "For you" else "Posts", Modifier.padding(12.dp), style = MaterialTheme.typography.headlineSmall) }
-                    if (feed.isEmpty()) item { Text(if (accounts.size < names.size) "Loading public posts…" else profiles[profile]?.message ?: "No public posts available. Try another account or refresh.", Modifier.padding(12.dp)) }
-                    items(feed, key = { it.first.name + it.second.code }) { (author, post) ->
-                        TextButton(onClick = { open("https://www.instagram.com/${author.name}/") }) { Text(if (author.name == PublishedFeed.account) "@${author.name} · Publisher feed" else "@${author.name}") }
-                        AsyncImage(post.image, post.caption.ifBlank { "Open post" }, Modifier.fillMaxWidth().aspectRatio(1f).clickable { open(post.url) }, contentScale = ContentScale.Crop)
-                        Text(post.caption, Modifier.padding(12.dp), maxLines = 3)
-                    }
-                }
-                } }
-                if (profile == null) NavigationBar(containerColor = paper) {
-                    listOf("Home" to Icons.Outlined.Home, "Reels" to Icons.Outlined.Movie, "Accounts" to Icons.Outlined.People).forEach { (title, icon) ->
-                        NavigationBarItem(selected = tab == title, onClick = { tab = title },
-                            icon = { Icon(icon, contentDescription = null) }, label = { Text(title) })
-                    }
-                }
-            }
+    val resolvedProfiles = buildMap<String, Profile> {
+        cached.forEach { (author, _) ->
+            if (author.avatar.isNotBlank()) put(author.name, author)
+        }
+        profiles.forEach { (key, value) ->
+            val fallbackAvatar = get(key)?.avatar.orEmpty()
+            put(key, if (value.avatar.isBlank() && fallbackAvatar.isNotBlank()) value.copy(avatar = fallbackAvatar) else value)
         }
     }
-}
+    val reels = remember(feed) { feed.filter { it.second.reel } }
+    val savedPosts = remember(feed, savedCodes) { feed.filter { it.second.code in savedCodes } }
+    val likedPosts = remember(feed, likedCodes) { feed.filter { it.second.code in likedCodes } }
+    val storyList = names.flatMap { name -> stories[name].orEmpty().map { name to it } }
 
-@Composable
-private fun Media(image: String, video: String, active: Boolean, modifier: Modifier) {
-    var failed by remember(video) { mutableStateOf(false) }
-    if (failed) {
-        Box(modifier, contentAlignment = Alignment.Center) { Text("Video unavailable") }
+    // Full-screen Story Viewer Route
+    if (storyOwner != null) {
+        InstagramStoryViewer(
+            storyOwner = storyOwner,
+            storyId = storyId,
+            storyList = storyList,
+            profiles = resolvedProfiles,
+            storiesLoaded = storyOwner in stories,
+            storiesFailed = storyOwner in failedStories,
+            onBack = back,
+            onOpenProfile = { handle -> open("https://www.instagram.com/$handle/") },
+            onMarkSeen = ::markStorySeen,
+            onShareUrl = ::shareUrl,
+        )
         return
     }
-    if (video.isBlank() || !active) AsyncImage(image, "Media preview", modifier, contentScale = ContentScale.Fit)
-    else key(video) { AndroidView(factory = { ctx ->
-        VideoView(ctx).apply {
-            setOnErrorListener { _, _, _ -> failed = true; true }
-            setVideoURI(Uri.parse(video))
-            setOnPreparedListener { it.isLooping = true; start() }
+
+    // Dedicated Public Profile Route (`AccountKey`)
+    if (profile != null) {
+        InstagramProfileScreen(
+            viewedProfileName = profile,
+            viewedProfile = resolvedProfiles[profile],
+            profilePosts = feed,
+            recentPosts = cached,
+            savedPosts = savedPosts,
+            allAccountNames = (follows.sorted() + PublicFeed.suggestions).distinct(),
+            profiles = resolvedProfiles,
+            stories = stories,
+            follows = follows,
+            isRefreshing = isRefreshing,
+            isLoading = isLoadingProfiles,
+            onBack = back,
+            onRefresh = ::triggerRefresh,
+            onToggleFollow = ::toggleFollow,
+            onOpenUrl = open,
+            onOpenStory = { owner ->
+                markStorySeen(owner)
+                open("https://www.instagram.com/stories/$owner/")
+            },
+            onOpenPeekSheet = { showPeekSheet = true },
+            onOpenSettingsSheet = { showSettingsSheet = true },
+            onPasteFromClipboard = ::pasteFromClipboard,
+            onShareUrl = ::shareUrl,
+            onOpenLinkSettings = openLinkSettings,
+        )
+        return
+    }
+
+    // Main 5-Tab Instagram Android App Shell
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (activeTab == InstaTab.REELS) androidx.compose.ui.graphics.Color.Black else colors.background),
+    ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (activeTab) {
+                InstaTab.HOME -> InstagramHomeFeed(
+                    listState = homeListState,
+                    feed = feed,
+                    names = names,
+                    profiles = resolvedProfiles,
+                    stories = stories,
+                    failedStories = failedStories,
+                    follows = follows,
+                    likedCodes = likedCodes,
+                    savedCodes = savedCodes,
+                    seenStories = seenStories,
+                    cachedCodes = cachedCodes,
+                    feedFilter = feedFilter,
+                    isRefreshing = isRefreshing,
+                    isLoadingProfiles = isLoadingProfiles,
+                    pasteError = pasteError,
+                    onSelectFilter = { feedFilter = it },
+                    onDismissPasteError = { pasteError = false },
+                    onPasteFromClipboard = ::pasteFromClipboard,
+                    onOpenPeekSheet = { showPeekSheet = true },
+                    onOpenActivitySheet = { showActivitySheet = true },
+                    onOpenDirectLinksSheet = { showDirectLinksSheet = true },
+                    onRefresh = ::triggerRefresh,
+                    onOpenUrl = open,
+                    onOpenStory = { owner ->
+                        markStorySeen(owner)
+                        open("https://www.instagram.com/stories/$owner/")
+                    },
+                    onToggleFollow = ::toggleFollow,
+                    onToggleLike = ::toggleLike,
+                    onEnsureLiked = ::ensureLiked,
+                    onToggleSave = ::toggleSave,
+                    onShareUrl = ::shareUrl,
+                    onOpenPostOptions = { optionsPost = it },
+                )
+
+                InstaTab.EXPLORE -> InstagramExploreScreen(
+                    query = exploreQuery,
+                    onQueryChange = { exploreQuery = it },
+                    names = names,
+                    profiles = resolvedProfiles,
+                    feed = feed,
+                    follows = follows,
+                    isRefreshing = isRefreshing,
+                    isLoading = isLoadingProfiles,
+                    onRefresh = ::triggerRefresh,
+                    onOpenUrl = open,
+                    onToggleFollow = ::toggleFollow,
+                    onOpenLinkSettings = openLinkSettings,
+                )
+
+                InstaTab.REELS -> InstagramReelsScreen(
+                    reels = reels,
+                    isLoading = isLoadingProfiles,
+                    follows = follows,
+                    likedCodes = likedCodes,
+                    savedCodes = savedCodes,
+                    onOpenUrl = open,
+                    onPasteFromClipboard = ::pasteFromClipboard,
+                    onRefresh = ::triggerRefresh,
+                    onToggleFollow = ::toggleFollow,
+                    onToggleLike = ::toggleLike,
+                    onEnsureLiked = ::ensureLiked,
+                    onToggleSave = ::toggleSave,
+                    onShareUrl = ::shareUrl,
+                    onOpenOptions = { optionsPost = it },
+                )
+
+                InstaTab.PROFILE, InstaTab.PEEK -> InstagramProfileScreen(
+                    viewedProfileName = null,
+                    viewedProfile = null,
+                    profilePosts = feed,
+                    recentPosts = cached,
+                    savedPosts = savedPosts,
+                    allAccountNames = names,
+                    profiles = resolvedProfiles,
+                    stories = stories,
+                    follows = follows,
+                    isRefreshing = isRefreshing,
+                    isLoading = isLoadingProfiles,
+                    onBack = back,
+                    onRefresh = ::triggerRefresh,
+                    onToggleFollow = ::toggleFollow,
+                    onOpenUrl = open,
+                    onOpenStory = { owner ->
+                        markStorySeen(owner)
+                        open("https://www.instagram.com/stories/$owner/")
+                    },
+                    onOpenPeekSheet = { showPeekSheet = true },
+                    onOpenSettingsSheet = { showSettingsSheet = true },
+                    onPasteFromClipboard = ::pasteFromClipboard,
+                    onShareUrl = ::shareUrl,
+                    onOpenLinkSettings = openLinkSettings,
+                )
+            }
         }
-    }, modifier = modifier, onRelease = { it.stopPlayback() }, update = {}) }
+
+        InstagramBottomNavBar(
+            activeTab = activeTab,
+            onSelectTab = { tapped ->
+                if (tapped == InstaTab.HOME && activeTab == InstaTab.HOME) {
+                    scope.launch { homeListState.animateScrollToItem(0) }
+                } else {
+                    activeTab = tapped
+                }
+            },
+            onPeekClick = { showPeekSheet = true },
+            darkModeOverride = activeTab == InstaTab.REELS,
+            hasSavedBadge = savedCodes.isNotEmpty(),
+        )
+    }
+
+    if (showPeekSheet) {
+        PeekLinkBottomSheet(
+            recents = recents,
+            suggestions = names,
+            onDismiss = { showPeekSheet = false },
+            onPasteFromClipboard = ::pasteFromClipboard,
+            onOpenUrl = open,
+        )
+    }
+
+    if (showActivitySheet) {
+        ActivityBottomSheet(
+            follows = follows,
+            likedPosts = likedPosts,
+            savedPosts = savedPosts,
+            profiles = resolvedProfiles,
+            onDismiss = { showActivitySheet = false },
+            onOpenUrl = open,
+            onToggleFollow = ::toggleFollow,
+        )
+    }
+
+    if (showDirectLinksSheet) {
+        DirectLinksBottomSheet(
+            names = names,
+            profiles = resolvedProfiles,
+            recents = recents,
+            onDismiss = { showDirectLinksSheet = false },
+            onOpenUrl = open,
+            onPasteFromClipboard = ::pasteFromClipboard,
+        )
+    }
+
+    if (showSettingsSheet) {
+        SettingsBottomSheet(
+            hasLocalMarks = likedCodes.isNotEmpty() || savedCodes.isNotEmpty(),
+            onDismiss = { showSettingsSheet = false },
+            onRefreshAll = ::triggerRefresh,
+            onClearLocalMarks = {
+                likedCodes = emptySet()
+                savedCodes = emptySet()
+                uiStore.edit().remove("liked_codes").remove("saved_codes").apply()
+                Toast.makeText(context, "Cleared local likes & bookmarks", Toast.LENGTH_SHORT).show()
+            },
+            onOpenLinkSettings = openLinkSettings,
+        )
+    }
+
+    optionsPost?.let { entry ->
+        val (author, post) = entry
+        PostOptionsBottomSheet(
+            entry = entry,
+            isFollowing = author.name in follows,
+            isSaved = post.code in savedCodes,
+            onDismiss = { optionsPost = null },
+            onToggleSave = { toggleSave(post.code) },
+            onCopyLink = { copyLink(post.url) },
+            onShare = { shareUrl(post.url) },
+            onOpenViewer = { open(post.url) },
+            onToggleFollow = { toggleFollow(author.name) },
+            onOpenProfile = { open("https://www.instagram.com/${author.name}/") },
+        )
+    }
 }
